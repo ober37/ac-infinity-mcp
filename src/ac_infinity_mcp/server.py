@@ -3543,6 +3543,11 @@ async def apply_grow_stage_template(
     temperature and humidity thresholds on the controller for fallback when the user
     later switches modes. Defaults to dry_run=True — set dry_run=False to write.
 
+    On AI+ controllers only the VPD target is written: the controller silently drops
+    limits that don't belong to the active mode (Quirk 37), so the temperature and
+    humidity limits are returned with ``"stored": false`` and a ``note`` instead of
+    being claimed as saved.
+
     Stage targets (VPD midpoint used as single target):
 
     | Stage        | VPD (kPa) | Temp (°C) | Humidity (%) |
@@ -3616,48 +3621,42 @@ async def apply_grow_stage_template(
     if cap_err:
         return cap_err
 
-    # Held on AI+ (#316). This tool writes temp/humidity thresholds alongside
-    # atType=8 specifically so they are stored as a fallback for a later switch to
-    # AUTO — but on AI+ a field that is not relevant to the port's mode at write
-    # time is accepted with code 200 and silently discarded (Quirk 37). The whole
-    # point of those fields here is that they are NOT live, so they are exactly
-    # what AI+ throws away, and the tool would report a stored fallback that does
-    # not exist. It also never writes devLtf/devHtf, so on a °F AI+ the °F pair
-    # stays stale regardless. Verifying this needs live writes that put real
-    # trigger values on a running port; not done, so not claimed.
+    # AI+ (#316): this tool used to store temp/humidity thresholds alongside atType=8
+    # as a fallback for a later switch to AUTO. On AI+ a field that is not relevant to
+    # the port's mode at write time is accepted with code 200 and silently discarded
+    # (Quirk 37), so those fallbacks would be reported as stored when they are not.
+    # On AI+ the tool therefore writes the VPD target only - the part that does stick -
+    # and says plainly that the fallbacks were not stored. Legacy keeps the full write.
+    # An unreadable devType refuses a live write; a preview keeps the full payload, as
+    # before, since nothing is sent.
     try:
-        stage_held = not dry_run and _ai_plus_write_held(device)
+        vpd_only = _ai_plus_write_held(device)
     except ACInfinityDeviceError as e:
-        return _unclassifiable_device_error(device_id, port, e)
-    if stage_held:
-        return _ai_plus_held_error(
-            "apply_grow_stage_template", device, device_id, port,
-            "a one-click stage also stores backup temperature and humidity limits "
-            "behind the VPD target. This controller accepts those backups and then "
-            "quietly drops them, so I'd be telling you they were saved when they "
-            "weren't.",
-            "Setting a VPD target on its own does stick here, so ask me for the "
-            "stage's VPD target and I'll set that.",
-        )
+        if not dry_run:
+            return _unclassifiable_device_error(device_id, port, e)
+        vpd_only = False
 
     # Single atomic write: VPD mode active, temp/humidity thresholds stored on the
     # controller for fallback if the user later switches to AUTO mode. Earlier
     # versions issued three separate writes; the temp and humidity writes carried
     # atType=3 (AUTO), which clobbered the VPD mode set by the first write.
-    updates = {
+    updates: dict = {
         "atType": 8,  # VPD mode active
         "vpdSettingMode": 1,
         "targetVpd": target_vpd_x10,
         "targetVpdSwitch": 1,
-        "devLt": int(temp_min + 0.5),
-        "devHt": int(temp_max + 0.5),
-        "activeLt": 1,
-        "activeHt": 1,
-        "devLh": int(humi_min + 0.5),
-        "devHh": int(humi_max + 0.5),
-        "activeLh": 1,
-        "activeHh": 1,
     }
+    if not vpd_only:
+        updates.update({
+            "devLt": int(temp_min + 0.5),
+            "devHt": int(temp_max + 0.5),
+            "activeLt": 1,
+            "activeHt": 1,
+            "devLh": int(humi_min + 0.5),
+            "devHh": int(humi_max + 0.5),
+            "activeLh": 1,
+            "activeHh": 1,
+        })
 
     try:
         write_result = await asyncio.to_thread(
@@ -3719,6 +3718,16 @@ async def apply_grow_stage_template(
         },
         "humidity": {"min_rh": humi_min, "max_rh": humi_max},
     }
+    if vpd_only:
+        response["temperature"]["stored"] = False
+        response["humidity"]["stored"] = False
+        response["note"] = (
+            "This is an AI+ controller, so only the VPD target is written. The stage's "
+            "temperature and humidity limits are shown for reference but not stored: "
+            "the controller drops limits that don't belong to the active mode. Set them "
+            "in the app, or with the temperature and humidity automations, if you later "
+            "switch this port to AUTO."
+        )
     if write_result["dry_run"]:
         response["payload"] = write_result["payload"]
 
