@@ -1376,7 +1376,7 @@ def _app_vpd_rule(smd: str, *, on=10, off=0, count=1):
      "VPD: on above 1.5 or below 1.1 kPa; speed 0 (off)–10"),
     # trigger, both switches off (values 1.2 / 0.9 kept)
     ("[3, 12, 10, 0, 0, 0, 0, 0, 12, 0, 9]", 10, 0,
-     "VPD: both triggers switched off; speed 0 (off)–10"),
+     "VPD: every trigger switched off; speed 0 (off)–10"),
     # trigger, high 1.4 on, low 0.6 on, 2-7, transition 0.5
     ("[3, 15, 10, 5, 0, 0, 0, 0, 14, 0, 6]", 7, 2,
      "VPD: on above 1.4 or below 0.6 kPa; VPD transition 0.5 kPa; speed 2–7"),
@@ -1404,10 +1404,10 @@ def test_app_vpd_rule_accepts_a_list_as_well_as_a_string():
 
 
 @pytest.mark.parametrize("smd,count", [
-    ("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 2),     # more than one record
+    ("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 2),     # count does not match the records
     ("[4, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 1),     # a sensor code never captured
-    ("[3, 31, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 1),     # an unmapped flag bit (16)
-    ("[3, 3, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 1),      # the always-set bits missing
+    ("[3, 79, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 1),     # an unmapped flag bit (64)
+    ("[3, 11, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 1),     # the always-set bit 2 missing
     ("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0]", 1),         # wrong length
     ("not json", 1),
     ('[3, "15", 10, 0, 0, 0, 0, 0, 15, 0, 11]', 1),   # a non-int value
@@ -1419,12 +1419,12 @@ def test_unrecognised_sensor_mode_data_keeps_the_cautious_wording(smd, count):
 
 @pytest.mark.parametrize("smd", [
     "[3, 15, 11, 0, 0, 0, 0, 0, 15, 0, 11]",   # position 2 not the captured 10
-    "[3, 15, 10, 0, 4, 0, 0, 0, 15, 0, 11]",   # an unmapped position set
+    "[3, 15, 10, 0, 0, 4, 0, 0, 15, 0, 11]",   # an unmapped position set
 ])
 def test_unmapped_positions_are_flagged_not_dropped(smd):
     control = _decode_rule(_app_vpd_rule(smd), controller_type=NEW)["control"]
     assert "VPD: on above 1.5 or below 1.1 kPa" in control
-    assert "other VPD settings I can't read yet" in control
+    assert "other settings I can't read yet" in control
 
 
 def test_legacy_controller_never_reads_sensor_mode_data():
@@ -1439,3 +1439,131 @@ def test_named_vpd_fields_still_win_over_sensor_mode_data():
     entry.update({"highVpdSwitch": 1, "highVpd": 13})
     control = _decode_rule(entry, controller_type=NEW)["control"]
     assert "VPD: on above 1.3 kPa" in control
+
+
+# ============ #328: Auto rules and ON durations from sensorModeData ============
+#
+# Captured live on the same AI+ program, 2026-12-13, switched to AUTO and edited one
+# setting group at a time. Three 11-int records: temperature F, temperature C, humidity.
+
+def _app_auto_rule(smd: str, *, on=10, off=0, count=3, **extra):
+    entry = {
+        "currentMode": groups_mode_code(NEW, "auto"), "onSpeed": on, "offSpeed": off,
+        "autoHighTempSwitch": 0, "autoLowTempSwitch": 0,
+        "autoHighHumiSwitch": 0, "autoLowHumiSwitch": 0,
+        "targetTempSwitch": 0, "targetHumiSwitch": 0, "settingMode": 0,
+        "sensorModeDataNum": count, "sensorModeData": smd,
+    }
+    entry.update(extra)
+    return entry
+
+
+_ROUND_A = ("[0, 13, 5, 0, 0, 0, 32, 0, 81, 0, 61, 1, 13, 5, 0, 0, 0, 0, 0, 27, 0, 16, "
+            "2, 14, 5, 0, 0, 0, 0, 0, 71, 0, 43]")
+_ROUND_B = ("[0, 14, 5, 0, 0, 0, 32, 0, 82, 0, 62, 1, 14, 5, 0, 0, 0, 0, 0, 28, 0, 17, "
+            "2, 13, 5, 0, 0, 0, 0, 0, 72, 0, 44]")
+_ROUND_C = ("[0, 14, 5, 3, 2, 0, 32, 0, 82, 0, 62, 1, 14, 5, 2, 1, 0, 0, 0, 28, 0, 17, "
+            "2, 13, 5, 4, 5, 0, 0, 0, 72, 0, 44]")
+_ROUND_C2 = ("[0, 22, 5, 3, 2, 0, 32, 0, 82, 0, 62, 1, 22, 5, 2, 1, 0, 0, 0, 28, 0, 17, "
+             "2, 21, 5, 4, 5, 0, 0, 0, 72, 0, 44]")
+_ROUND_D = ("[0, 54, 5, 3, 2, 0, 32, 0, 82, 0, 62, 1, 54, 5, 2, 1, 0, 0, 0, 28, 0, 17, "
+            "2, 53, 5, 4, 5, 0, 56, 0, 72, 0, 44]")
+
+
+@pytest.mark.parametrize("smd,on,off,expected", [
+    # high temp 81 on, low temp off (61 kept); high RH off (71 kept), low RH 43 on
+    (_ROUND_A, 10, 0,
+     "temperature: on above 81°F; humidity: on below 43%; speed 0 (off)–10"),
+    # flipped: low temp 62 on, high RH 72 on, 1-9
+    (_ROUND_B, 9, 1,
+     "temperature: on below 62°F; humidity: on above 72%; speed 1–9"),
+    # transition selected: temp transition 3 F, RH transition 4 % (buffers stored, unused)
+    (_ROUND_C, 9, 1,
+     "temperature: on below 62°F; humidity: on above 72%; temperature transition 3°F; "
+     "humidity transition 4%; speed 1–9"),
+    # buffer selected: temp buffer 2 F, RH buffer 5 %
+    (_ROUND_C2, 9, 1,
+     "temperature: on below 62°F; humidity: on above 72%; temperature buffer 2°F; "
+     "humidity buffer 5%; speed 1–9"),
+    # target mode, humidity only (temperature target parked at the 32 F rail)
+    (_ROUND_D, 9, 1,
+     "humidity: hold at 56%; temperature buffer 2°F; humidity buffer 5%; speed 1–9"),
+])
+def test_app_auto_rule_decodes_from_sensor_mode_data(smd, on, off, expected):
+    decoded = _decode_rule(_app_auto_rule(smd, on=on, off=off), controller_type=NEW)
+    assert decoded["mode"] == "auto"
+    assert decoded["control"].startswith(expected)
+    assert _RULE_SET_ELSEWHERE not in decoded["control"]
+
+
+def test_auto_direction_is_reported_only_for_a_single_sensor():
+    one_sensor = ("[0, 13, 5, 0, 0, 0, 32, 0, 81, 0, 61, 1, 13, 5, 0, 0, 0, 0, 0, 27, 0, 16, "
+                  "2, 12, 5, 0, 0, 0, 0, 0, 71, 0, 43]")
+    assert _decode_rule(_app_auto_rule(one_sensor), controller_type=NEW)["direction"] == "on_above"
+    assert _decode_rule(_app_auto_rule(_ROUND_A), controller_type=NEW)["direction"] is None
+
+
+def test_auto_falls_back_to_celsius_only_when_fahrenheit_is_absent():
+    smd = "[1, 13, 5, 0, 0, 0, 0, 0, 27, 0, 16, 2, 12, 5, 0, 0, 0, 0, 0, 71, 0, 43]"
+    control = _decode_rule(_app_auto_rule(smd, count=2), controller_type=NEW)["control"]
+    assert "temperature: on above 27°C" in control
+
+
+def test_auto_with_every_trigger_off_says_so():
+    smd = ("[0, 12, 5, 0, 0, 0, 32, 0, 81, 0, 61, 1, 12, 5, 0, 0, 0, 0, 0, 27, 0, 16, "
+           "2, 12, 5, 0, 0, 0, 0, 0, 71, 0, 43]")
+    control = _decode_rule(_app_auto_rule(smd), controller_type=NEW)["control"]
+    assert control.startswith("auto: every trigger switched off")
+
+
+@pytest.mark.parametrize("smd,count", [
+    (_ROUND_A, 2),                                               # count mismatch
+    ("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 1),               # VPD record in auto mode
+    ("[0, 13, 5, 0, 0, 0, 32, 0, 81, 0, 61, 0, 13, 5, 0, 0, 0, 32, 0, 81, 0, 61]", 2),  # dup
+    ("[9, 13, 5, 0, 0, 0, 32, 0, 81, 0, 61]", 1),               # unknown sensor code
+])
+def test_unrecognised_auto_records_keep_the_cautious_wording(smd, count):
+    control = _decode_rule(_app_auto_rule(smd, count=count), controller_type=NEW)["control"]
+    assert f"auto ({_RULE_SET_ELSEWHERE})" in control
+
+
+def test_temperature_record_in_vpd_mode_is_not_decoded():
+    entry = _app_vpd_rule("[0, 13, 5, 0, 0, 0, 32, 0, 81, 0, 61]")
+    assert f"VPD ({_RULE_SET_ELSEWHERE})" in _decode_rule(entry, controller_type=NEW)["control"]
+
+
+def test_vpd_buffer_selected_is_shown():
+    # Round E: VPD trigger 1.5 / 1.1, buffer selected at 0.2 kPa
+    entry = _app_vpd_rule("[3, 23, 10, 0, 2, 0, 0, 0, 15, 0, 11]")
+    control = _decode_rule(entry, controller_type=NEW)["control"]
+    assert control.startswith("VPD: on above 1.5 or below 1.1 kPa; VPD buffer 0.2 kPa")
+
+
+@pytest.mark.parametrize("selected,min_t,max_t,expected", [
+    (2, 5, 7, "runs at most 7 min per trigger"),       # round E: MAX selected
+    (1, 5, 7, "stays on at least 5 min per trigger"),
+    (1, 90, 0, "stays on at least 1 h 30 min per trigger"),
+    (2, 0, 120, "runs at most 2 h per trigger"),
+])
+def test_on_duration_is_decoded(selected, min_t, max_t, expected):
+    entry = _app_vpd_rule("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]")
+    entry.update({"isOnMinMaxTime": selected, "onMinTime": min_t, "onMaxTime": max_t})
+    assert expected in _decode_rule(entry, controller_type=NEW)["control"]
+
+
+@pytest.mark.parametrize("selected,min_t,max_t", [
+    (1, 0, 7),      # MIN selected but zero: the restored default
+    (2, 5, 0),
+    (0, 5, 7),      # unknown selector
+    (None, 5, 7),
+])
+def test_on_duration_absent_or_zero_adds_nothing(selected, min_t, max_t):
+    entry = _app_vpd_rule("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]")
+    entry.update({"isOnMinMaxTime": selected, "onMinTime": min_t, "onMaxTime": max_t})
+    assert "per trigger" not in _decode_rule(entry, controller_type=NEW)["control"]
+
+
+def test_on_duration_is_new_framework_only():
+    entry = _inactive_auto(currentMode=groups_mode_code(LEGACY, "auto"))
+    entry.update({"isOnMinMaxTime": 2, "onMaxTime": 7})
+    assert "per trigger" not in _decode_rule(entry, controller_type=LEGACY)["control"]

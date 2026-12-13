@@ -2311,30 +2311,55 @@ value — **including an absent key** — renders *"(rule set in the AC Infinity
 read its details yet)"*. Missing takes the cautious branch deliberately: defaulting an
 undocumented field to `0` would produce exactly the false reassurance this guards against.
 
-**VPD rules in `sensorModeData` — decoded (#328, 2026-12-13).** One app-made VPD program on
-a devType 20 (firmware 12.8.26) was edited six times in the app and `getGroups` read after
-each edit. The field is a JSON-array string of 11 integers when `sensorModeDataNum` is `1`:
+**Auto and VPD rules in `sensorModeData` — decoded (#328, 2026-12-13).** One app-made
+program on a devType 20 (firmware 12.8.26) was edited in the app, one setting group at a
+time, and `getGroups` was read after every save: seven VPD rounds, then five AUTO rounds,
+a VPD round with buffer and ON duration, and a restore. The field is a JSON-array string
+of `sensorModeDataNum` records, 11 integers each, one record per sensor:
 
-| Position | Meaning | Captured values |
-|---|---|---|
-| 0 | always `3` (VPD captures only; meaning unknown) | 3 |
-| 1 | flags: bit 0 high trigger on, bit 1 low trigger on, bit 5 target mode; bits 2–3 always set | 12, 13, 14, 15, 47 |
-| 2 | always `10` (meaning unknown) | 10 |
-| 3 | VPD transition, kPa ×10 (trigger mode) | 0, 5 |
-| 6 | VPD target, kPa ×10 | 0, 13 |
-| 8 | high trigger, kPa ×10 | 12, 14, 15, 16 |
-| 10 | low trigger, kPa ×10 | 6, 7, 9, 11 |
-| 4, 5, 7, 9 | never non-zero in the captures | 0 |
+| Position | Meaning |
+|---|---|
+| 0 | sensor: `0` temperature °F, `1` the same rule in °C, `2` humidity %, `3` VPD (kPa ×10) |
+| 1 | flags: bit 0 high trigger on, bit 1 low trigger on, bit 2 always set (meaning unknown), bit 3 Transition selected, bit 4 Buffer selected, bit 5 Target mode |
+| 2 | `5` for temperature/humidity, `10` for VPD in every capture (meaning unknown) |
+| 3 | transition |
+| 4 | buffer |
+| 6 | target (`32` °F / `0` °C / `0` % = no target, the same rails as the named fields) |
+| 8 | high trigger |
+| 10 | low trigger |
+| 5, 7, 9 | never non-zero in the captures |
 
-A switched-off trigger keeps its value; only its flag bit clears. Target mode keeps the
-trigger values underneath and clears the transition. Speeds stay in `onSpeed`/`offSpeed`.
-The decoder reads this only on new-framework controllers, only when the named VPD fields
-are all inactive, and only for exactly one 11-int record with position 0 = `3` and no flag
-bits outside the mapped ones. Anything else keeps the cautious wording above. A non-zero
-unmapped position, or position 2 other than `10`, decodes what it can and adds *"other VPD
-settings I can't read yet — check the app"*. VPD **buffer** and the ON MIN/MAX duration
-were not captured; they may live in the unmapped positions. Auto (temperature/humidity)
-rules in `sensorModeData` remain undecoded.
+A VPD rule stores one record (sensor 3); an AUTO rule stores three (0, 1, 2), the °C record
+mirroring the °F one with rounding. A switched-off trigger keeps its value; only its flag
+bit clears. Target mode sets bit 5 in every record and keeps the trigger values underneath.
+The Transition/Buffer choice is a flag pair; both values stay stored. Speeds stay in
+`onSpeed`/`offSpeed`.
+
+Captured AUTO examples (°F, °C, humidity records concatenated):
+
+| App settings | `sensorModeData` |
+|---|---|
+| high temp 81 on, low temp off (61); high RH off (71), low RH 43 on | `[0, 13, 5, 0, 0, 0, 32, 0, 81, 0, 61, 1, 13, 5, 0, 0, 0, 0, 0, 27, 0, 16, 2, 14, 5, 0, 0, 0, 0, 0, 71, 0, 43]` |
+| low temp 62 on (82 off); high RH 72 on (44 off) | `[0, 14, 5, 0, 0, 0, 32, 0, 82, 0, 62, 1, 14, 5, 0, 0, 0, 0, 0, 28, 0, 17, 2, 13, 5, 0, 0, 0, 0, 0, 72, 0, 44]` |
+| + transition 3 °F / 4 %, buffer 2 °F / 5 %, Transition selected | `[0, 14, 5, 3, 2, 0, 32, 0, 82, 0, 62, 1, 14, 5, 2, 1, 0, 0, 0, 28, 0, 17, 2, 13, 5, 4, 5, 0, 0, 0, 72, 0, 44]` |
+| same, Buffer selected | `[0, 22, 5, 3, 2, 0, 32, 0, 82, 0, 62, 1, 22, 5, 2, 1, 0, 0, 0, 28, 0, 17, 2, 21, 5, 4, 5, 0, 0, 0, 72, 0, 44]` |
+| Target, humidity 56 % (the app offered no temperature target for this port) | `[0, 54, 5, 3, 2, 0, 32, 0, 82, 0, 62, 1, 54, 5, 2, 1, 0, 0, 0, 28, 0, 17, 2, 53, 5, 4, 5, 0, 56, 0, 72, 0, 44]` |
+| VPD 1.5 / 1.1, Buffer selected at 0.2 | `[3, 23, 10, 0, 2, 0, 0, 0, 15, 0, 11]` |
+
+**ON MIN / ON MAX duration** is not in `sensorModeData`; it uses named fields. `isOnMinMaxTime`
+selects which applies (`1` MIN, `2` MAX); `onMinTime` / `onMaxTime` hold minutes (the app
+shows hours:minutes). Captured: MIN 00:05, MAX 00:07, MAX selected stored `2`, `5`, `7`.
+
+The decoder reads `sensorModeData` only on new-framework controllers, only when the named
+fields decode to nothing, and only when every record has a known sensor code, the always-set
+flag bit, no unknown flag bits, no repeated sensor, and the record count matches. VPD mode
+must hold exactly the VPD record; AUTO only temperature/humidity records. Anything else
+keeps the cautious wording above. A position-2 value other than the captured constant, or a
+non-zero unmapped position, decodes what it can and adds *"other settings I can't read
+yet — check the app"*. The ON duration is shown only on new-framework Auto/VPD rules and
+only when the selected value is above 0. Not captured: a temperature target value (the app
+offered none for this humidifier port) and whether a buffer applies in Target mode; the
+decoder reports the selected buffer/transition as stored.
 
 **Audit trail.** Every Groups write logs one INFO line naming the tool, the device, the
 resolved controller class, the mode and the emitted `currentMode`. #326 had to be diagnosed
