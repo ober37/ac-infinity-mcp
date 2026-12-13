@@ -885,14 +885,15 @@ surface splits three ways.
 | endpoint | without `minversion` | with `minversion` | header required? |
 |---|---|---|---|
 | `getGroups` (read) | `200` in **0.03s** | `200` in 0.03s | **no** |
-| `updateGroupsById` (edit) | ok in **1.51s** | ok in 1.55s | **no** |
+| `updateGroupsById` (edit) | ok in **1.51s**; **`100001`** on 2026-12-13 | ok in 1.55s; `200` on 2026-12-13 | **YES** (since 2026-12-13) |
 | `addGroups` (create) | **read timeout at 10.01s**, nothing created | ok in 1.44s | **YES** |
 | `updateGroupsIsOn` (toggle) | **`100001` in 7.09s** | `200` in 1.66s | **YES** |
 | `delByid` (delete) | **`100001` in 7.17s** | `200` in 1.69s | **YES** |
 
 **The three failure modes matter more than the table.**
 
-1. **Works** — `getGroups`, `updateGroupsById`. No header, no difference.
+1. **Works** — `getGroups`. No header, no difference. (`updateGroupsById` was in
+   this group when first measured; see the note below.)
 2. **Loud reject, `100001`** — `updateGroupsIsOn`, `delByid`. This is the *same
    body code* the v1 `addDevMode` path returns without the header (Quirk 14), so
    the existing `100001` handler already names the right cause here.
@@ -931,9 +932,13 @@ harmless — `minversion` alone decides it:
 **What the client does with this.** `_v2_headers(dev_id, *, minversion)` takes the
 gate per endpoint. The argument is keyword-only and required, so adding a sixth
 v2 endpoint forces a decision rather than inheriting one. `getGroups` and
-`updateGroupsById` pass `False`. They were measured **with** the header as well
-and were unaffected, so this is minimal header surface rather than risk
-avoidance, and widening it is a one-line change.
+`getGroups` passes `False`; it was measured **with** the header as well and was
+unaffected, so this is minimal header surface rather than risk avoidance.
+
+**`updateGroupsById` changed (2026-12-13).** On a devType 20 (firmware 12.8.26) an
+edit without the header was rejected with `100001`; the identical payload with the
+header returned `200` and read back correctly. The endpoint now passes `True`. The
+header is still sent only to new-framework controllers.
 
 **Verified scope — read this before generalising.**
 

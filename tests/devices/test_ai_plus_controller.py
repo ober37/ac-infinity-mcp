@@ -771,8 +771,10 @@ _V2_CALLS = {
     "getGroups": (
         _GET_GROUPS, lambda c, d: c.get_advance_automations(d), False,
     ),
+    # Measured ok without the header at first; on 2026-12-13 a devType 20 rejected an
+    # edit with 100001 without it and accepted the identical payload with it.
     "updateGroupsById": (
-        _UPDATE_BY_ID, lambda c, d: c.update_advance_automation(d, {"advId": 5}), False,
+        _UPDATE_BY_ID, lambda c, d: c.update_advance_automation(d, {"advId": 5}), True,
     ),
     "addGroups": (
         _ADD_GROUPS, lambda c, d: c.create_advance_automation(d, {"advName": "x"}), True,

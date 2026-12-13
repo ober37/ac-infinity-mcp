@@ -1555,7 +1555,7 @@ class ACInfinityClient:
         endpoint                      without minversion         header needed
         ============================  =========================  ==============
         getGroups (read)              0.03s, code 200            no
-        updateGroupsById (edit)       1.51s, ok                  no
+        updateGroupsById (edit)       ok, later 100001           YES (2026-12-13)
         addGroups (create)            10.01s read timeout        YES
         updateGroupsIsOn (toggle)     7.09s, API code 100001     YES
         delByid (delete)              7.17s, API code 100001     YES
@@ -1858,8 +1858,10 @@ class ACInfinityClient:
             resp = self.session.post(
                 self.V2_UPDATE_GROUPS_BY_ID_ENDPOINT,
                 data=form_data,
-                # updateGroupsById: measured ok without it
-                headers=self._v2_headers(dev_id, minversion=False),
+                # updateGroupsById: measured ok without it at first, but on 2026-12-13 an
+                # AI+ rejected an edit with 100001 without it and accepted the identical
+                # payload with it. Only AI+ controllers are sent the header.
+                headers=self._v2_headers(dev_id, minversion=True),
                 timeout=10,
             )
         finally:
