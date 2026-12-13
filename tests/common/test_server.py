@@ -11168,16 +11168,22 @@ _AI_PLUS_DEVICE_FOR_HOLD["deviceInfo"]["ports"][0]["portName"] = "Intake Fan"
 _AI_PLUS_DEVICE_FOR_HOLD["deviceInfo"]["unit"] = 0  # 0 = Fahrenheit
 
 
-async def test_apply_grow_stage_template_held_on_ai_plus(mock_client):
-    """Live apply_grow_stage_template must refuse on AI+ rather than half-apply."""
+async def test_apply_grow_stage_template_writes_vpd_only_on_ai_plus(mock_client):
+    """#316: on AI+ the template writes the VPD target only and says the temperature and
+    humidity fallbacks were not stored (Quirk 37 would discard them)."""
     mock_client.get_devices.return_value = [_AI_PLUS_DEVICE_FOR_HOLD]
-    result = await apply_grow_stage_template("D89XA", 1, "veg", dry_run=False)
-    data = json.loads(result)
-    assert "error" in data
-    assert "AI+" in data["error"]
-    assert data["controller_type"] == "new_framework"
-    assert data["tracking_issue"] == 316
-    mock_client.set_port_mode.assert_not_called()
+    mock_client.set_port_mode.return_value = {
+        "payload": {}, "dry_run": False, "controller_type": "new_framework", "sent": True,
+    }
+    data = json.loads(await apply_grow_stage_template("D89XA", 1, "veg", dry_run=False))
+    assert "error" not in data
+    assert data["sent"] is True
+    updates = mock_client.set_port_mode.call_args.args[2]
+    assert updates == {"atType": 8, "vpdSettingMode": 1, "targetVpd": 13, "targetVpdSwitch": 1}
+    assert data["temperature"]["stored"] is False
+    assert data["humidity"]["stored"] is False
+    assert "only the VPD target" in data["note"]
+    assert "tracking_issue" not in data
 
 
 # The hold error is read by a grower, not by a developer. These pin the three ways
@@ -11195,37 +11201,6 @@ _AI_PLUS_HOLD_TOOL_NAMES = (
 )
 
 
-async def test_apply_grow_stage_template_hold_error_is_grower_readable(mock_client):
-    mock_client.get_devices.return_value = [_AI_PLUS_DEVICE_FOR_HOLD]
-    result = await apply_grow_stage_template("D89XA", 1, "veg", dry_run=False)
-    data = json.loads(result)
-    message = data["error"]
-
-    assert "Intake Fan (Port 1)" in message, "must name the port the grower named"
-    assert "Test 89 AI+" in message, "must name the controller"
-    assert "devType" not in message
-    assert ">= 20" not in message
-    for name in _AI_PLUS_HOLD_TOOL_NAMES:
-        assert name not in message, f"raw function name {name!r} leaked to the grower"
-
-    # Identifiers stay available to callers that want them.
-    assert data["tool"] == "apply_grow_stage_template"
-    assert data["controller_type"] == "new_framework"
-
-
-async def test_apply_grow_stage_template_hold_workaround_is_not_the_broken_chain(mock_client):
-    """The old advice — chain the three automation tools — reproduces the bug the
-    single atomic write fixed: the temperature and humidity tools each carry
-    atType=3, so the chain ends in AUTO, not VPD. Only the VPD target is offered."""
-    mock_client.get_devices.return_value = [_AI_PLUS_DEVICE_FOR_HOLD]
-    data = json.loads(await apply_grow_stage_template("D89XA", 1, "veg", dry_run=False))
-    message = data["error"].lower()
-    assert "vpd target" in message
-    assert "temperature" not in message.split("does stick")[-1], (
-        "the workaround must not offer the temperature/humidity tools as substitutes"
-    )
-
-
 async def test_break_out_of_automation_hold_error_is_grower_readable(mock_client):
     mock_client.get_devices.return_value = [_AI_PLUS_DEVICE_FOR_HOLD]
     result = await break_out_of_automation(
@@ -11241,8 +11216,8 @@ async def test_break_out_of_automation_hold_error_is_grower_readable(mock_client
     assert data["tool"] == "break_out_of_automation"
 
 
-async def test_apply_grow_stage_template_preview_still_works_on_ai_plus(mock_client):
-    """The hold is live-write only — dry_run previews stay available."""
+async def test_apply_grow_stage_template_preview_works_on_ai_plus(mock_client):
+    """Dry-run previews show the same VPD-only write."""
     mock_client.get_devices.return_value = [_AI_PLUS_DEVICE_FOR_HOLD]
     mock_client.set_port_mode.return_value = {
         "payload": {}, "dry_run": True, "controller_type": "new_framework", "sent": False,
@@ -11253,8 +11228,8 @@ async def test_apply_grow_stage_template_preview_still_works_on_ai_plus(mock_cli
     mock_client.set_port_mode.assert_called_once()
 
 
-async def test_apply_grow_stage_template_not_held_on_legacy(mock_client):
-    """Legacy controllers are unaffected by the AI+ hold."""
+async def test_apply_grow_stage_template_full_write_on_legacy(mock_client):
+    """Legacy controllers keep the full write with stored fallbacks."""
     mock_client.set_port_mode.return_value = {
         "payload": {}, "dry_run": False, "controller_type": "legacy", "sent": True,
     }
