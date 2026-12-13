@@ -59,6 +59,7 @@ verification (#316) — both refuse with an explanation instead of writing. See
 | 🔎 **Port Status** | `get_port_status` | Live port power level, load detection, active mode, and timer countdown |
 | 🔎 **Port Status** | `get_port_settings` | Full automation config: mode, VPD target, temp/humidity thresholds, schedule, cycle |
 | 🔌 **Write** | `set_port_speed` | Set fan or pump speed 1–10 (`dry_run=True` by default) |
+| 🔌 **Write** | `set_port_min_speed` | Set the speed 0–10 a port idles at between AUTO/VPD triggers |
 | 🔌 **Write** | `set_port_on` | Turn a port fully on (`dry_run=True` by default) |
 | 🔌 **Write** | `set_port_off` | Turn a port fully off (`dry_run=True` by default) |
 | ⚙️ **Automation** | `set_vpd_automation` | Enable VPD mode with a kPa target using built-in sensors (`dry_run=True` by default) |
