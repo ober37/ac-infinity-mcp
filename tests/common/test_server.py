@@ -11645,3 +11645,14 @@ async def test_port_status_empty_port_has_no_active_flag(mock_client):
         loadState=0, speak=0, portResistance=65535, curMode=2)
     data = json.loads(await get_port_status("C58ZA", 1))
     assert "active" not in data
+
+
+async def test_port_status_no_active_flag_under_automation(mock_client):
+    """2026-12-13 live: a program ran a port at speed 6 with loadState 0 throughout."""
+    mock_client.get_devices.return_value = _status_device(
+        loadState=0, speak=6, curMode=1, isOpenAutomation=1)
+    mock_client.get_advance_automations.return_value = []
+    data = json.loads(await get_port_status("C58ZA", 1))
+    assert data["mode"] == "Automation"
+    assert "active" not in data
+    assert "trigger" not in data["human_summary"]

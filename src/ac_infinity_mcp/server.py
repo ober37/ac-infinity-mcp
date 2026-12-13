@@ -2290,8 +2290,15 @@ async def get_port_status(device_id: str, port: int) -> str:
         # lights in schedule and on a fan in ON, but stayed 0 on an exhaust running at
         # its minimum idle speed between triggers. It also briefly lagged the speed
         # field. So it tells "triggered" from "idling at minimum", nothing more.
+        # Under an Advance Automation it does not track the port at all: a live test
+        # (2026-12-13, AI+) ran a port at speed 6 from a program while loadState read
+        # 0 throughout, so the flag is omitted whenever a program controls the port.
         _ls = port_data.get("loadState")
-        if type(_ls) is int and _ls in (0, 1) and not _is_port_empty(port_data, port, device):
+        if (
+            type(_ls) is int and _ls in (0, 1)
+            and mode_str not in ("Automation", "ADVANCE")
+            and not _is_port_empty(port_data, port, device)
+        ):
             result["active"] = bool(_ls)
             if _ls == 0 and _ps_power and mode_str in ("AUTO", "VPD"):
                 _ps_summary = (
