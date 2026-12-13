@@ -2284,6 +2284,29 @@ async def get_port_status(device_id: str, port: int) -> str:
             result["remain_time_seconds"] = remain
         if not port_data.get("loadState", 0) and not _ps_power and _ps_raw_name == f"Port {port}":
             result["plug_status"] = "not powered"
+        # loadState is the controller's own "port is in its active state" flag, not a
+        # current measurement (#323). Logged live 2026-12-13 every 20 s for 10 min on
+        # an AI+ and a 69 Pro: it rose and fell with AUTO triggers and stayed 1 on
+        # lights in schedule and on a fan in ON, but stayed 0 on an exhaust running at
+        # its minimum idle speed between triggers. It also briefly lagged the speed
+        # field. So it tells "triggered" from "idling at minimum", nothing more.
+        # Under an Advance Automation it does not track the port at all: a live test
+        # (2026-12-13, AI+) ran a port at speed 6 from a program while loadState read
+        # 0 throughout, so the flag is omitted whenever a program controls the port.
+        _ls = port_data.get("loadState")
+        if (
+            type(_ls) is int and _ls in (0, 1)
+            and mode_str not in ("Automation", "ADVANCE")
+            and not _is_port_empty(port_data, port, device)
+        ):
+            result["active"] = bool(_ls)
+            if _ls == 0 and _ps_power and mode_str in ("AUTO", "VPD"):
+                _ps_summary = (
+                    f"{_ps_label} is {mode_str}, idling at its minimum speed "
+                    f"({_ps_power}); no trigger is active."
+                )
+            elif _ls == 1 and mode_str in ("AUTO", "VPD"):
+                _ps_summary += " A trigger is active."
         if _is_port_empty(port_data, port, device):
             _port_label_s = _ps_raw_name
             result["advisory"] = _empty_port_advisory(_port_label_s)
