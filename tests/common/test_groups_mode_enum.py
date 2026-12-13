@@ -1567,3 +1567,118 @@ def test_on_duration_is_new_framework_only():
     entry = _inactive_auto(currentMode=groups_mode_code(LEGACY, "auto"))
     entry.update({"isOnMinMaxTime": 2, "onMaxTime": 7})
     assert "per trigger" not in _decode_rule(entry, controller_type=LEGACY)["control"]
+
+
+# ============ Writing app-made rules back into sensorModeData (2026-12-13) ============
+# Each expected string below is what the live AI+ stored after the write, and what the
+# grower confirmed in the app: round 1 (VPD high 1.5 -> 1.6), round 2 (VPD -> Auto with
+# high temp 81 and low humidity 43). Round E is the app's own buffer capture.
+
+from ac_infinity_mcp.automation import (  # noqa: E402
+    _uses_sensor_mode_data,
+    _write_sensor_mode_data,
+)
+
+_APP_VPD = "[3, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]"
+_NF = ControllerType.NEW_FRAMEWORK
+
+
+def _app_vpd_entry(**over):
+    fields = dict(currentMode=8, sensorModeDataNum=1, sensorModeData=_APP_VPD,
+                  onSpeed=10, advName="Humidifer", isOn=0)
+    fields.update(over)
+    return _ai_plus_entry(**fields)
+
+
+def test_smd_write_in_place_matches_live_round_1():
+    body = _app_vpd_entry()
+    _write_sensor_mode_data(body, "vpd", fresh=False, control_style=None, vpd_high=1.6)
+    assert body["sensorModeData"] == "[3, 15, 10, 0, 0, 0, 0, 0, 16, 0, 11]"
+    assert body["sensorModeDataNum"] == 1
+
+
+def test_smd_write_fresh_auto_matches_live_round_2_flags_and_decode():
+    body = _app_vpd_entry(currentMode=3)
+    _write_sensor_mode_data(body, "auto", fresh=True, control_style="trigger",
+                            temp_high_f=81, humidity_low=43)
+    recs = json.loads(body["sensorModeData"])
+    assert body["sensorModeDataNum"] == 3
+    assert [recs[i] for i in (0, 1, 11, 12, 22, 23)] == [0, 13, 1, 13, 2, 14]
+    assert recs[8] == 81 and recs[19] == 27 and recs[32] == 43
+    control = _decode_rule(body, controller_type=_NF)["control"]
+    assert control.startswith("temperature: on above 81°F; humidity: on below 43%")
+
+
+def test_smd_write_buffer_matches_app_round_e():
+    body = _app_vpd_entry()
+    _write_sensor_mode_data(body, "vpd", fresh=False, control_style=None, vpd_buffer=0.2)
+    assert body["sensorModeData"] == "[3, 23, 10, 0, 2, 0, 0, 0, 15, 0, 11]"
+
+
+def test_smd_write_band_choice_is_program_wide():
+    body = _app_vpd_entry(currentMode=3)
+    _write_sensor_mode_data(body, "auto", fresh=True, control_style="trigger",
+                            humidity_high=70, humidity_buffer=5)
+    recs = json.loads(body["sensorModeData"])
+    for flags in (recs[1], recs[12], recs[23]):
+        assert flags & 0x10 and not flags & 0x08
+
+
+def test_smd_write_target_sets_and_trigger_clears_target_mode_everywhere():
+    body = _app_vpd_entry(currentMode=3)
+    _write_sensor_mode_data(body, "auto", fresh=True, control_style=None, humidity_target=56)
+    recs = json.loads(body["sensorModeData"])
+    assert all(recs[i] & 0x20 for i in (1, 12, 23)) and recs[28] == 56
+    assert "humidity: hold at 56%" in _decode_rule(body, controller_type=_NF)["control"]
+    _write_sensor_mode_data(body, "auto", fresh=False, control_style="trigger",
+                            humidity_high=70)
+    recs = json.loads(body["sensorModeData"])
+    assert not any(recs[i] & 0x20 for i in (1, 12, 23))
+
+
+def test_smd_write_refuses_unrecognised_records():
+    body = _app_vpd_entry(sensorModeData="[3, 15, 10]")
+    with pytest.raises(ValueError):
+        _write_sensor_mode_data(body, "vpd", fresh=False, control_style=None, vpd_high=1.6)
+
+
+@pytest.mark.parametrize("entry,ctype,expected", [
+    (_app_vpd_entry(), _NF, True),
+    (_app_vpd_entry(), ControllerType.LEGACY, False),
+    (_app_vpd_entry(highVpdSwitch=1, highVpd=15), _NF, False),
+    (_app_vpd_entry(currentMode=1), _NF, False),
+    (_ai_plus_entry(), _NF, False),
+])
+def test_uses_sensor_mode_data(entry, ctype, expected):
+    assert _uses_sensor_mode_data(entry, ctype) is expected
+
+
+async def test_update_app_made_rule_writes_sensor_mode_data_only(ai_plus_client):
+    ai_plus_client.get_advance_automations.return_value = [_app_vpd_entry()]
+    result = json.loads(await update_automation_rule(
+        AI_PLUS_CODE, "Humidifer", [1], vpd_high=1.6, dry_run=False))
+    assert "error" not in result, result
+    sent = ai_plus_client.update_advance_automation.call_args.args[1]
+    assert sent["sensorModeData"] == "[3, 15, 10, 0, 0, 0, 0, 0, 16, 0, 11]"
+    assert sent["currentMode"] == 8
+    assert "highVpd" not in sent and "highVpdSwitch" not in sent
+
+
+async def test_update_app_made_rule_switches_vpd_to_auto(ai_plus_client):
+    ai_plus_client.get_advance_automations.return_value = [_app_vpd_entry()]
+    result = json.loads(await update_automation_rule(
+        AI_PLUS_CODE, "Humidifer", [1], mode="auto", control_style="trigger",
+        temp_high_f=81, humidity_low=43, dry_run=False))
+    assert "error" not in result, result
+    sent = ai_plus_client.update_advance_automation.call_args.args[1]
+    assert sent["currentMode"] == 3 and sent["sensorModeDataNum"] == 3
+    assert "on above 81°F" in result["rule"]["control"]
+
+
+async def test_update_app_made_rule_refuses_other_modes(ai_plus_client):
+    ai_plus_client.get_advance_automations.return_value = [_app_vpd_entry()]
+    result = json.loads(await update_automation_rule(
+        AI_PLUS_CODE, "Humidifer", [1], mode="cycle", cycle_on_minutes=5,
+        cycle_off_minutes=5, dry_run=False))
+    assert "set up in the AC Infinity app" in result["error"]
+    ai_plus_client.update_advance_automation.assert_not_called()

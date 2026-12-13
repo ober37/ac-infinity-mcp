@@ -2361,6 +2361,27 @@ only when the selected value is above 0. Not captured: a temperature target valu
 offered none for this humidifier port) and whether a buffer applies in Target mode; the
 decoder reports the selected buffer/transition as stored.
 
+**Editing app-made rules (write-confirmed 2026-12-13).** `update_automation_rule` now
+writes an app-made Auto/VPD rule back into `sensorModeData` instead of the named fields,
+which the controller ignores for these rules. Three live `updateGroupsById` writes on a
+disabled program, each confirmed in the app by the grower: VPD high 1.5 -> 1.6 in place
+(`[3, 15, 10, 0, 0, 0, 0, 0, 16, 0, 11]`); VPD -> AUTO with high temp 81 on and low RH 43
+on (`currentMode` 3, three records, flags 13/13/14); and a restore that matched the
+pre-test snapshot field for field. Only `currentMode`, `sensorModeDataNum` and
+`sensorModeData` changed; the program stayed disabled throughout. Rules:
+
+- Value edits change only the records they touch. A threshold switches its trigger on.
+- Transition/Buffer is one program-wide choice; setting either flips the flag on every
+  record, as the app does.
+- A target value, or `control_style="target"`, sets Target mode on every record;
+  `control_style="trigger"` clears it.
+- Temperature writes mirror into the °C record (rounded), as the app stores it.
+- A mode change between AUTO and VPD starts from empty records with Transition selected.
+  Changing an app-made rule to off, on or cycle is refused (not tested).
+- These writes need `minversion` on `updateGroupsById` (see the separate PR for it): the
+  first edit was rejected with 100001 without the header and the identical payload
+  succeeded with it.
+
 **Audit trail.** Every Groups write logs one INFO line naming the tool, the device, the
 resolved controller class, the mode and the emitted `currentMode`. #326 had to be diagnosed
 on live hardware by a human watching a light fixture, because nothing recorded which integer
@@ -2380,8 +2401,9 @@ was actually sent.
   Sun/Tue/Thu/Sat rules and both read back with the correct day sets, pinning bit 0 = Monday
   through bit 6 = Sunday. None of the 31 captured legacy entries uses a day subset — they are
   all `127` or `255` — so this ordering had never been exercised against real data before.
-- **`auto` and `vpd` are read-confirmed, not write-confirmed** on new-framework. The app
-  *stores* `3` and `8`; no project-written `3` has been observed to actuate as Auto.
+- **`auto` and `vpd` are write-confirmed for storage, not actuation** on new-framework.
+  On 2026-12-13 a project-written `3` (with `sensorModeData`) showed as AUTO in the app;
+  no project-written `3` has yet been observed to actuate a port as Auto.
 - **Existing automations are not migrated.** A new-framework automation created by this
   server *before* this fix is stored on the device with the inverted value and keeps behaving
   that way. It must be deleted and recreated (or fixed in the AC Infinity app).

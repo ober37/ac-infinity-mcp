@@ -42,6 +42,9 @@ from ac_infinity_mcp.automation import (
     _group_automations,
     _is_port_not_powered,  # noqa: F401 — re-exported for test compatibility
     _sanitize_api_string,
+    _smd_is_target,
+    _uses_sensor_mode_data,
+    _write_sensor_mode_data,
     days_label,
 )
 from ac_infinity_mcp.client import (
@@ -49,7 +52,7 @@ from ac_infinity_mcp.client import (
     build_groups_payload,
     resolve_port_type,
 )
-from ac_infinity_mcp.controller import ControllerType, detect_controller_type
+from ac_infinity_mcp.controller import ControllerType, detect_controller_type, groups_mode_code
 from ac_infinity_mcp.formatting import (
     _effective_tz,
     _effective_unit,
@@ -5415,6 +5418,17 @@ async def update_automation_rule(
         # Determine effective mode for validation: explicit mode, else the rule's current mode.
         current_decoded = _decode_rule(match, controller_type=_ctype(device))
         effective_mode = mode if mode is not None else current_decoded["mode"]
+        # Rules made in the AI+ app keep their Auto/VPD settings in sensorModeData, not
+        # the named fields; edits must go there or the controller ignores them.
+        app_made = _uses_sensor_mode_data(match, _ctype(device))
+        if app_made and mode is not None and mode not in ("auto", "vpd"):
+            return json.dumps({
+                "error": (
+                    f"This rule was set up in the AC Infinity app. I can edit its "
+                    f"settings or switch it between Auto and VPD, but not change it to "
+                    f"{mode} — do that in the app."
+                ),
+            })
 
         # Same-mode edit (mode/control_style both omitted): resolve the rule's effective style
         # from the live body (settingMode==1 → target, else trigger) so the target↔trigger
@@ -5426,7 +5440,10 @@ async def update_automation_rule(
             and control_style is None
             and effective_mode in ("auto", "vpd")
         ):
-            effective_style = "target" if match.get("settingMode") == 1 else "trigger"
+            if app_made:
+                effective_style = "target" if _smd_is_target(match) else "trigger"
+            else:
+                effective_style = "target" if match.get("settingMode") == 1 else "trigger"
 
         # #288: gate target/hold on the governed ports' modeTye capability.
         if effective_style == "target":
@@ -5483,7 +5500,25 @@ async def update_automation_rule(
         if "switch_time" in kwargs:
             body["switchTime"] = kwargs["switch_time"]
 
-        if mode is not None:
+        if app_made:
+            # Verified live on an AI+ (2026-12-13): an in-place value edit and a VPD ->
+            # Auto switch written this way both showed correctly in the app. Only
+            # currentMode and the sensorModeData pair change; the named fields stay as
+            # the app left them.
+            if mode is not None:
+                body["currentMode"] = groups_mode_code(_ctype(device), mode)
+            _write_sensor_mode_data(
+                body, effective_mode, fresh=mode is not None,
+                control_style=control_style,
+                temp_high_f=temp_high_f, temp_low_f=temp_low_f,
+                humidity_high=humidity_high, humidity_low=humidity_low,
+                humidity_target=humidity_target,
+                vpd_target=vpd_target, vpd_high=vpd_high, vpd_low=vpd_low,
+                temp_buffer=temp_buffer, temp_transition=temp_transition,
+                humidity_buffer=humidity_buffer, humidity_transition=humidity_transition,
+                vpd_buffer=vpd_buffer, vpd_transition=vpd_transition,
+            )
+        elif mode is not None:
             # Mode change: rebuild the full per-mode signature so no stale off-mode field
             # remains active, then overlay only the enumerated per-mode signature keys.
             build_kwargs = {k: v for k, v in kwargs.items() if k != "switch_time"}

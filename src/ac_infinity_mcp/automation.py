@@ -415,6 +415,161 @@ def _decode_sensor_mode_data(
     return clauses, direction
 
 
+def _uses_sensor_mode_data(entry: dict, controller_type: ControllerType) -> bool:
+    """True when an Auto/VPD rule keeps its settings in sensorModeData (app-made, AI+).
+
+    The named fields must decode to nothing and the records must be ones this module
+    recognises for the rule's mode, so an edit can be written back in the same shape.
+    """
+    if controller_type is not ControllerType.NEW_FRAMEWORK:
+        return False
+    mode = groups_mode_name(controller_type, entry.get("currentMode"))
+    if mode == "auto":
+        if _decode_auto_clauses(entry)[0]:
+            return False
+    elif mode == "vpd":
+        if _decode_vpd_clauses(entry)[0]:
+            return False
+    else:
+        return False
+    return _decode_sensor_mode_data(entry, mode) is not None
+
+
+def _smd_is_target(entry: dict) -> bool:
+    records = _parse_sensor_mode_data(entry) or []
+    return any(r[_SMD_FLAGS] & _SMD_FLAG_TARGET for r in records)
+
+
+def _f_to_c(f: float) -> int:
+    return int(round((f - 32) * 5 / 9))
+
+
+def _f_delta_to_c(d: float) -> int:
+    return int(round(d * 5 / 9))
+
+
+def _set_flag(rec: list[int], bit: int, on: bool) -> None:
+    rec[_SMD_FLAGS] = (rec[_SMD_FLAGS] | bit) if on else (rec[_SMD_FLAGS] & ~bit)
+
+
+def _select_band(records: list[list[int]], kind: str) -> None:
+    """The app's Transition/Buffer choice is program-wide (all records flip together)."""
+    for r in records:
+        _set_flag(r, _SMD_FLAG_TRANSITION, kind == "transition")
+        _set_flag(r, _SMD_FLAG_BUFFER, kind == "buffer")
+
+
+def _fresh_sensor_mode_records(mode: str) -> list[list[int]]:
+    """Empty records in the app's shape: triggers off at their rails, Transition selected."""
+    base = _SMD_FLAG_ALWAYS | _SMD_FLAG_TRANSITION
+    if mode == "vpd":
+        return [[_SMD_VPD, base, 10, 0, 0, 0, 0, 0, 0, 0, 0]]
+    return [
+        [_SMD_TEMP_F, base, 5, 0, 0, 0, _RAIL_TARGET_TEMP_F, 0, _RAIL_TEMP_HIGH_F, 0,
+         _RAIL_TEMP_LOW_F],
+        [_SMD_TEMP_C, base, 5, 0, 0, 0, 0, 0, _f_to_c(_RAIL_TEMP_HIGH_F), 0,
+         _f_to_c(_RAIL_TEMP_LOW_F)],
+        [_SMD_HUMI, base, 5, 0, 0, 0, _RAIL_TARGET_HUMI, 0, _RAIL_HUMI_HIGH, 0,
+         _RAIL_HUMI_LOW],
+    ]
+
+
+def _write_sensor_mode_data(
+    body: dict,
+    mode: str,
+    *,
+    fresh: bool,
+    control_style: str | None,
+    temp_high_f: int | None = None,
+    temp_low_f: int | None = None,
+    humidity_high: int | None = None,
+    humidity_low: int | None = None,
+    humidity_target: int | None = None,
+    vpd_target: float | None = None,
+    vpd_high: float | None = None,
+    vpd_low: float | None = None,
+    temp_buffer: int | None = None,
+    temp_transition: int | None = None,
+    humidity_buffer: int | None = None,
+    humidity_transition: int | None = None,
+    vpd_buffer: float | None = None,
+    vpd_transition: float | None = None,
+) -> None:
+    """Write an Auto/VPD rule's settings into sensorModeData, the shape the app uses.
+
+    ``fresh`` starts from empty records (a mode change); otherwise the rule's existing
+    records are edited in place. Setting a threshold switches that trigger on; a target
+    or ``control_style="target"`` turns on Target mode for the whole program and
+    ``control_style="trigger"`` turns it off. Verified live 2026-12-13 on an AI+:
+    editing a VPD high value, switching VPD -> AUTO, and restoring, each confirmed in
+    the app.
+    """
+    records = _fresh_sensor_mode_records(mode) if fresh else _parse_sensor_mode_data(body)
+    if records is None:
+        raise ValueError("sensorModeData is not in a recognised shape")
+    by = {r[_SMD_SENSOR]: r for r in records}
+
+    def trig(sensor: int, value: float, *, high: bool, scale: float = 1) -> None:
+        r = by.get(sensor)
+        if r is None:
+            return
+        r[_SMD_HIGH if high else _SMD_LOW] = int(round(value * scale))
+        _set_flag(r, _SMD_FLAG_HIGH if high else _SMD_FLAG_LOW, True)
+
+    target = control_style == "target"
+    if mode == "vpd":
+        if vpd_high is not None:
+            trig(_SMD_VPD, vpd_high, high=True, scale=10)
+        if vpd_low is not None:
+            trig(_SMD_VPD, vpd_low, high=False, scale=10)
+        if vpd_target is not None:
+            by[_SMD_VPD][_SMD_TARGET] = int(round(vpd_target * 10))
+            target = True
+        if vpd_buffer is not None:
+            by[_SMD_VPD][_SMD_BUFFER] = int(round(vpd_buffer * 10))
+            _select_band(records, "buffer")
+        if vpd_transition is not None:
+            by[_SMD_VPD][_SMD_TRANSITION] = int(round(vpd_transition * 10))
+            _select_band(records, "transition")
+    else:
+        for value, high in ((temp_high_f, True), (temp_low_f, False)):
+            if value is not None:
+                trig(_SMD_TEMP_F, value, high=high)
+                if _SMD_TEMP_C in by:
+                    r = by[_SMD_TEMP_C]
+                    r[_SMD_HIGH if high else _SMD_LOW] = _f_to_c(value)
+                    _set_flag(r, _SMD_FLAG_HIGH if high else _SMD_FLAG_LOW, True)
+        if humidity_high is not None:
+            trig(_SMD_HUMI, humidity_high, high=True)
+        if humidity_low is not None:
+            trig(_SMD_HUMI, humidity_low, high=False)
+        if humidity_target is not None and _SMD_HUMI in by:
+            by[_SMD_HUMI][_SMD_TARGET] = humidity_target
+            target = True
+        for value, pos, kind in (
+            (temp_buffer, _SMD_BUFFER, "buffer"), (temp_transition, _SMD_TRANSITION, "transition"),
+        ):
+            if value is not None:
+                if _SMD_TEMP_F in by:
+                    by[_SMD_TEMP_F][pos] = value
+                if _SMD_TEMP_C in by:
+                    by[_SMD_TEMP_C][pos] = _f_delta_to_c(value)
+                _select_band(records, kind)
+        for value, pos, kind in (
+            (humidity_buffer, _SMD_BUFFER, "buffer"),
+            (humidity_transition, _SMD_TRANSITION, "transition"),
+        ):
+            if value is not None and _SMD_HUMI in by:
+                by[_SMD_HUMI][pos] = value
+                _select_band(records, kind)
+
+    if target or control_style == "trigger":
+        for r in records:
+            _set_flag(r, _SMD_FLAG_TARGET, target)
+    body["sensorModeDataNum"] = len(records)
+    body["sensorModeData"] = json.dumps([v for r in records for v in r])
+
+
 def _fmt_duration(minutes: int) -> str:
     h, m = divmod(minutes, 60)
     if h and m:
