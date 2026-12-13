@@ -1353,3 +1353,89 @@ async def test_multi_group_summary_is_one_sentence(ai_plus_client):
         "'Flower' controls Fan Port (Port 1), Light (Port 2) at varying speeds"
         f" from 09:00 to 21:00{_TZ}. Currently enabled."
     )
+
+
+# ============ #328: VPD rules decoded from sensorModeData ============
+#
+# Captured live on an AI+ (devType 20, firmware 12.8.26) on 2026-12-13 by editing one
+# app-made VPD program six times and reading getGroups after each edit. The app showed
+# the settings in the comment; the array is what the controller stored.
+
+def _app_vpd_rule(smd: str, *, on=10, off=0, count=1):
+    return {
+        "currentMode": groups_mode_code(NEW, "vpd"), "onSpeed": on, "offSpeed": off,
+        "lowVpd": 0, "highVpd": 0, "lowVpdSwitch": 0, "highVpdSwitch": 0,
+        "targetVpdSwitch": 0, "settingMode": 0, "targetVpd": 0, "vpdTrans": 0,
+        "sensorModeDataNum": count, "sensorModeData": smd,
+    }
+
+
+@pytest.mark.parametrize("smd,on,off,expected", [
+    # trigger, high 1.5 on, low 1.1 on, 0-10, transition 0.0
+    ("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 10, 0,
+     "VPD: on above 1.5 or below 1.1 kPa; speed 0 (off)–10"),
+    # trigger, both switches off (values 1.2 / 0.9 kept)
+    ("[3, 12, 10, 0, 0, 0, 0, 0, 12, 0, 9]", 10, 0,
+     "VPD: both triggers switched off; speed 0 (off)–10"),
+    # trigger, high 1.4 on, low 0.6 on, 2-7, transition 0.5
+    ("[3, 15, 10, 5, 0, 0, 0, 0, 14, 0, 6]", 7, 2,
+     "VPD: on above 1.4 or below 0.6 kPa; VPD transition 0.5 kPa; speed 2–7"),
+    # target 1.3, 0-8 (trigger values stay stored underneath)
+    ("[3, 47, 10, 0, 0, 0, 13, 0, 14, 0, 6]", 8, 0,
+     "VPD: hold at 1.3 kPa; speed 0 (off)–8"),
+    # trigger, high OFF (1.6 kept), low 0.7 on
+    ("[3, 14, 10, 0, 0, 0, 13, 0, 16, 0, 7]", 10, 0,
+     "VPD: on below 0.7 kPa; speed 0 (off)–10"),
+    # trigger, high 1.5 on, low OFF (1.1 kept)
+    ("[3, 13, 10, 0, 0, 0, 13, 0, 15, 0, 11]", 10, 0,
+     "VPD: on above 1.5 kPa; speed 0 (off)–10"),
+])
+def test_app_vpd_rule_decodes_from_sensor_mode_data(smd, on, off, expected):
+    decoded = _decode_rule(_app_vpd_rule(smd, on=on, off=off), controller_type=NEW)
+    assert decoded["mode"] == "vpd"
+    assert decoded["control"].startswith(expected)
+    assert _RULE_SET_ELSEWHERE not in decoded["control"]
+
+
+def test_app_vpd_rule_accepts_a_list_as_well_as_a_string():
+    entry = _app_vpd_rule("[]")
+    entry["sensorModeData"] = [3, 13, 10, 0, 0, 0, 0, 0, 15, 0, 11]
+    assert "VPD: on above 1.5 kPa" in _decode_rule(entry, controller_type=NEW)["control"]
+
+
+@pytest.mark.parametrize("smd,count", [
+    ("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 2),     # more than one record
+    ("[4, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 1),     # a sensor code never captured
+    ("[3, 31, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 1),     # an unmapped flag bit (16)
+    ("[3, 3, 10, 0, 0, 0, 0, 0, 15, 0, 11]", 1),      # the always-set bits missing
+    ("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0]", 1),         # wrong length
+    ("not json", 1),
+    ('[3, "15", 10, 0, 0, 0, 0, 0, 15, 0, 11]', 1),   # a non-int value
+])
+def test_unrecognised_sensor_mode_data_keeps_the_cautious_wording(smd, count):
+    control = _decode_rule(_app_vpd_rule(smd, count=count), controller_type=NEW)["control"]
+    assert f"VPD ({_RULE_SET_ELSEWHERE})" in control
+
+
+@pytest.mark.parametrize("smd", [
+    "[3, 15, 11, 0, 0, 0, 0, 0, 15, 0, 11]",   # position 2 not the captured 10
+    "[3, 15, 10, 0, 4, 0, 0, 0, 15, 0, 11]",   # an unmapped position set
+])
+def test_unmapped_positions_are_flagged_not_dropped(smd):
+    control = _decode_rule(_app_vpd_rule(smd), controller_type=NEW)["control"]
+    assert "VPD: on above 1.5 or below 1.1 kPa" in control
+    assert "other VPD settings I can't read yet" in control
+
+
+def test_legacy_controller_never_reads_sensor_mode_data():
+    entry = _app_vpd_rule("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]")
+    entry["currentMode"] = groups_mode_code(LEGACY, "vpd")
+    control = _decode_rule(entry, controller_type=LEGACY)["control"]
+    assert "on above 1.5" not in control
+
+
+def test_named_vpd_fields_still_win_over_sensor_mode_data():
+    entry = _app_vpd_rule("[3, 15, 10, 0, 0, 0, 0, 0, 15, 0, 11]")
+    entry.update({"highVpdSwitch": 1, "highVpd": 13})
+    control = _decode_rule(entry, controller_type=NEW)["control"]
+    assert "VPD: on above 1.3 kPa" in control

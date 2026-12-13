@@ -2311,6 +2311,31 @@ value — **including an absent key** — renders *"(rule set in the AC Infinity
 read its details yet)"*. Missing takes the cautious branch deliberately: defaulting an
 undocumented field to `0` would produce exactly the false reassurance this guards against.
 
+**VPD rules in `sensorModeData` — decoded (#328, 2026-12-13).** One app-made VPD program on
+a devType 20 (firmware 12.8.26) was edited six times in the app and `getGroups` read after
+each edit. The field is a JSON-array string of 11 integers when `sensorModeDataNum` is `1`:
+
+| Position | Meaning | Captured values |
+|---|---|---|
+| 0 | always `3` (VPD captures only; meaning unknown) | 3 |
+| 1 | flags: bit 0 high trigger on, bit 1 low trigger on, bit 5 target mode; bits 2–3 always set | 12, 13, 14, 15, 47 |
+| 2 | always `10` (meaning unknown) | 10 |
+| 3 | VPD transition, kPa ×10 (trigger mode) | 0, 5 |
+| 6 | VPD target, kPa ×10 | 0, 13 |
+| 8 | high trigger, kPa ×10 | 12, 14, 15, 16 |
+| 10 | low trigger, kPa ×10 | 6, 7, 9, 11 |
+| 4, 5, 7, 9 | never non-zero in the captures | 0 |
+
+A switched-off trigger keeps its value; only its flag bit clears. Target mode keeps the
+trigger values underneath and clears the transition. Speeds stay in `onSpeed`/`offSpeed`.
+The decoder reads this only on new-framework controllers, only when the named VPD fields
+are all inactive, and only for exactly one 11-int record with position 0 = `3` and no flag
+bits outside the mapped ones. Anything else keeps the cautious wording above. A non-zero
+unmapped position, or position 2 other than `10`, decodes what it can and adds *"other VPD
+settings I can't read yet — check the app"*. VPD **buffer** and the ON MIN/MAX duration
+were not captured; they may live in the unmapped positions. Auto (temperature/humidity)
+rules in `sensorModeData` remain undecoded.
+
 **Audit trail.** Every Groups write logs one INFO line naming the tool, the device, the
 resolved controller class, the mode and the emitted `currentMode`. #326 had to be diagnosed
 on live hardware by a human watching a light fixture, because nothing recorded which integer

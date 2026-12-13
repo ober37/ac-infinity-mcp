@@ -246,6 +246,92 @@ def _decode_vpd_clauses(entry: dict) -> tuple[list[str], str | None]:
     return [], None
 
 
+# sensorModeData layout for an app-made VPD rule on new-framework controllers, mapped
+# from six controlled edits of one live program on an AI+ (2026-12-13, firmware 12.8.26;
+# see docs/API.md "VPD rules in sensorModeData"). Only the positions below are decoded.
+# Positions 0 and 2 held 3 and 10 in every capture and bits 2-3 of the flags were always
+# set; their meaning is unknown, so any other value there is reported, not guessed.
+_SMD_LEN = 11
+_SMD_SENSOR = 0          # always 3 in the VPD captures
+_SMD_FLAGS = 1           # bit 0 high on, bit 1 low on, bit 5 target mode
+_SMD_CONST = 2           # always 10 in the captures
+_SMD_TRANSITION = 3      # VPD transition, kPa x10 (trigger mode)
+_SMD_TARGET = 6          # VPD target, kPa x10
+_SMD_HIGH = 8            # high trigger, kPa x10
+_SMD_LOW = 10            # low trigger, kPa x10
+_SMD_UNMAPPED = (4, 5, 7, 9)
+_SMD_FLAG_HIGH = 0x01
+_SMD_FLAG_LOW = 0x02
+_SMD_FLAG_ALWAYS = 0x0C
+_SMD_FLAG_TARGET = 0x20
+_SMD_FLAG_KNOWN = _SMD_FLAG_HIGH | _SMD_FLAG_LOW | _SMD_FLAG_ALWAYS | _SMD_FLAG_TARGET
+_SMD_PARTIAL = "other VPD settings I can't read yet — check the app"
+
+
+def _parse_sensor_mode_data(entry: dict) -> list[int] | None:
+    """Return the single sensorModeData record as ints, or None when it is not one we know.
+
+    The API sends the field as a JSON-array string. Only a count of exactly 1 with an
+    11-int array is accepted; anything else is left to the cautious fallback.
+    """
+    count = entry.get("sensorModeDataNum")
+    if type(count) is not int or count != 1:
+        return None
+    raw = entry.get("sensorModeData")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(raw, list) or len(raw) != _SMD_LEN:
+        return None
+    if not all(type(v) is int for v in raw):
+        return None
+    return list(raw)
+
+
+def _decode_vpd_sensor_mode_data(entry: dict) -> tuple[list[str], str | None] | None:
+    """Decode an app-made VPD rule from ``sensorModeData`` (#328). None = can't decode.
+
+    Returns the same (clauses, direction) shape as ``_decode_vpd_clauses``.
+    """
+    data = _parse_sensor_mode_data(entry)
+    if data is None or data[_SMD_SENSOR] != 3:
+        return None
+    flags = data[_SMD_FLAGS]
+    if flags & ~_SMD_FLAG_KNOWN or (flags & _SMD_FLAG_ALWAYS) != _SMD_FLAG_ALWAYS:
+        return None
+
+    clauses: list[str]
+    direction: str | None
+    if flags & _SMD_FLAG_TARGET:
+        clauses = [f"VPD: hold at {data[_SMD_TARGET] / 10:g} kPa"]
+        direction = None
+    else:
+        high = bool(flags & _SMD_FLAG_HIGH)
+        low = bool(flags & _SMD_FLAG_LOW)
+        high_kpa = data[_SMD_HIGH] / 10
+        low_kpa = data[_SMD_LOW] / 10
+        if high and low:
+            clauses = [f"VPD: on above {high_kpa:g} or below {low_kpa:g} kPa"]
+            direction = "both"
+        elif high:
+            clauses = [f"VPD: on above {high_kpa:g} kPa"]
+            direction = "on_above"
+        elif low:
+            clauses = [f"VPD: on below {low_kpa:g} kPa"]
+            direction = "on_below"
+        else:
+            clauses = ["VPD: both triggers switched off"]
+            direction = None
+        if data[_SMD_TRANSITION] > 0:
+            clauses.append(f"VPD transition {data[_SMD_TRANSITION] / 10:g} kPa")
+
+    if data[_SMD_CONST] != 10 or any(data[i] for i in _SMD_UNMAPPED):
+        clauses.append(_SMD_PARTIAL)
+    return clauses, direction
+
+
 def _no_rule_clause(label: str, entry: dict, controller_type: ControllerType) -> str:
     """Clause for an Auto/VPD rule whose legacy trigger fields are all inactive.
 
@@ -309,6 +395,10 @@ def _decode_rule(entry: dict, *, controller_type: ControllerType) -> dict:
             clauses = [_no_rule_clause("auto", entry, controller_type)]
     elif mode == "vpd":
         clauses, direction = _decode_vpd_clauses(entry)
+        if not clauses and controller_type is ControllerType.NEW_FRAMEWORK:
+            decoded = _decode_vpd_sensor_mode_data(entry)
+            if decoded is not None:
+                clauses, direction = decoded
         if not clauses:
             clauses = [_no_rule_clause("VPD", entry, controller_type)]
     else:
