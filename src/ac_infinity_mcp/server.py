@@ -2770,9 +2770,10 @@ async def set_port_min_speed(
             without writing. Set to False to execute the change.
 
     Returns:
-        JSON with action, device_id, port, min_speed, previous_min_speed,
-        max_speed, mode_at_type, dry_run, controller_type, sent, and payload
-        (when dry_run=True). On failure returns ``{"error": "..."}``.
+        JSON with action, device_id, port, min_speed, max_speed, mode_at_type
+        (the port's atType: 3 = AUTO, 8 = VPD), dry_run, controller_type, sent,
+        and payload (when dry_run=True) or a read-back note (when sent).
+        On failure returns ``{"error": "..."}``.
     """
     device = None
     try:
