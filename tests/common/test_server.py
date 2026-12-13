@@ -4831,6 +4831,47 @@ async def test_set_humidity_automation_payload_encoding(mock_client):
     assert call_updates["activeHh"] == 1
 
 
+
+async def test_set_humidity_automation_high_only_for_exhaust(mock_client):
+    """min_rh at the 0 % rail switches the low trigger off and keeps its value."""
+    mock_client.set_port_mode.return_value = MOCK_HUMI_DRY
+    data = json.loads(await set_humidity_automation("C58ZA", 2, 0, 60))
+    updates = mock_client.set_port_mode.call_args[0][2]
+    assert updates == {"atType": 3, "activeLh": 0, "activeHh": 1, "devHh": 60}
+    assert data["low_trigger"] == "off"
+    assert data["high_trigger"] == "on above 60%"
+
+
+async def test_set_humidity_automation_low_only_for_humidifier(mock_client):
+    """max_rh at the 100 % rail switches the high trigger off and keeps its value."""
+    mock_client.set_port_mode.return_value = MOCK_HUMI_DRY
+    data = json.loads(await set_humidity_automation("C58ZA", 4, 52, 100))
+    updates = mock_client.set_port_mode.call_args[0][2]
+    assert updates == {"atType": 3, "activeLh": 1, "activeHh": 0, "devLh": 52}
+    assert data["low_trigger"] == "on below 52%"
+    assert data["high_trigger"] == "off"
+
+
+async def test_set_humidity_automation_both_rails_refused(mock_client):
+    data = json.loads(await set_humidity_automation("C58ZA", 2, 0, 100))
+    assert "no humidity trigger" in data["error"]
+    mock_client.set_port_mode.assert_not_called()
+
+
+async def test_set_humidity_automation_both_sides_still_both_on(mock_client):
+    mock_client.set_port_mode.return_value = MOCK_HUMI_DRY
+    await set_humidity_automation("C58ZA", 1, 50.0, 70.0)
+    updates = mock_client.set_port_mode.call_args[0][2]
+    assert updates["activeLh"] == 1 and updates["activeHh"] == 1
+    assert updates["devLh"] == 50 and updates["devHh"] == 70
+
+
+async def test_set_humidity_automation_rounding_onto_rail_is_off(mock_client):
+    """0.4 % rounds to 0, the rail, so the low trigger stays off."""
+    mock_client.set_port_mode.return_value = MOCK_HUMI_DRY
+    await set_humidity_automation("C58ZA", 2, 0.4, 60)
+    assert mock_client.set_port_mode.call_args[0][2]["activeLh"] == 0
+
 async def test_set_humidity_automation_min_ge_max(mock_client):
     result = await set_humidity_automation("C58ZA", 1, 70.0, 50.0)
     data = json.loads(result)
@@ -4902,7 +4943,9 @@ async def test_set_humidity_automation_device_error_non_advance(mock_client):
         # input. int(x + 0.5) is round-half-up.
         (0.5, 1.5, 1, 2),
         (50.5, 70.5, 51, 71),
-        (99.5, 100.0, 100, 100),
+        # max_rh 100 is the high rail: the high trigger is off and devHh is
+        # not written (the controller keeps its stored value).
+        (99.5, 100.0, 100, None),
         # Non-half fractions still round in the conventional direction
         (50.4, 70.6, 50, 71),
         (50.6, 70.4, 51, 70),
@@ -4916,7 +4959,7 @@ async def test_set_humidity_automation_no_bankers_rounding(
     await set_humidity_automation("C58ZA", 1, min_rh, max_rh)
     updates = mock_client.set_port_mode.call_args[0][2]
     assert updates["devLh"] == expected_devLh
-    assert updates["devHh"] == expected_devHh
+    assert updates.get("devHh") == expected_devHh
 
 
 # ============ set_port_mode ============
