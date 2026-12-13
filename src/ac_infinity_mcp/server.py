@@ -3273,20 +3273,29 @@ async def set_humidity_automation(
     The controller speeds up when humidity exceeds max_rh and slows down below
     min_rh. Uses read-before-write. Defaults to dry_run=True.
 
+    Each trigger follows the value you pass. ``min_rh`` at its rail (0 %) leaves
+    the low trigger OFF; ``max_rh`` at its rail (100 %) leaves the high trigger
+    OFF. A trigger left off keeps whatever threshold the controller already has
+    stored; only its on/off flag is written. Examples: an exhaust that should run
+    only when the room is too wet is ``min_rh=0, max_rh=60``; a humidifier that
+    should run only when the room is too dry is ``min_rh=52, max_rh=100``.
+    Passing both rails is refused, because it would leave no humidity trigger.
+
     Args:
         device_id: Device code from discover_devices (e.g. "C58ZA").
         port: 1-based port number.
         min_rh: Minimum relative humidity threshold (%), range 0–100. Sub-percent values
-            are rounded to the nearest integer (e.g. 50.5 → 51).
+            are rounded to the nearest integer (e.g. 50.5 → 51). 0 = no low trigger.
         max_rh: Maximum relative humidity threshold (%), range 0–100. Must exceed min_rh.
-            Sub-percent values are rounded to the nearest integer.
+            Sub-percent values are rounded to the nearest integer. 100 = no high
+            trigger.
         dry_run: If True (default), returns the payload that would be sent
             without writing.
 
     Returns:
-        JSON with action, device_id, port, min_rh, max_rh, dry_run,
-        controller_type, sent, and payload (when dry_run=True).
-        On failure returns ``{"error": "..."}``.
+        JSON with action, device_id, port, min_rh, max_rh, low_trigger,
+        high_trigger, dry_run, controller_type, sent, and payload (when
+        dry_run=True). On failure returns ``{"error": "..."}``.
     """
     try:
         if port < 1:
@@ -3295,21 +3304,40 @@ async def set_humidity_automation(
             return json.dumps({"error": "min_rh and max_rh must be between 0 and 100"})
         if min_rh >= max_rh:
             return json.dumps({"error": "min_rh must be less than max_rh"})
+        lo = int(min_rh + 0.5)
+        hi = int(max_rh + 0.5)
+        low_on = lo > _RAIL_HUMI_LOW
+        high_on = hi < _RAIL_HUMI_HIGH
+        if not (low_on or high_on):
+            return json.dumps({
+                "error": (
+                    "min_rh 0 and max_rh 100 would leave no humidity trigger. Give a "
+                    "threshold for at least one side."
+                ),
+            })
 
         device, err = await _get_device(device_id, for_write=True)
         if err:
             return err
         assert device is not None
 
-        updates = {
+        # raw % RH integer — no ×100 scaling. int(x + 0.5) is round-half-up;
+        # see set_temperature_automation for rationale.
+        # Each flag follows its value (same rule as #336 for temperature): a
+        # threshold on its rail means "no trigger on that side". Before this both
+        # flags were hardcoded on, so an exhaust always got a LOW trigger (which
+        # speeds it up on dry air) and a humidifier always got a HIGH one. A side
+        # left off writes only its flag, so the stored threshold is kept for the
+        # app to show if the grower switches it back on.
+        updates: dict = {
             "atType": 3,  # AUTO mode
-            # raw % RH integer — no ×100 scaling. int(x + 0.5) is round-half-up;
-            # see set_temperature_automation for rationale.
-            "devLh": int(min_rh + 0.5),
-            "devHh": int(max_rh + 0.5),
-            "activeLh": 1,
-            "activeHh": 1,
+            "activeLh": 1 if low_on else 0,
+            "activeHh": 1 if high_on else 0,
         }
+        if low_on:
+            updates["devLh"] = lo
+        if high_on:
+            updates["devHh"] = hi
         write_result = await asyncio.to_thread(
             _client().set_port_mode, device, port, updates, dry_run
         )
@@ -3322,6 +3350,8 @@ async def set_humidity_automation(
             "port": port,
             "min_rh": min_rh,
             "max_rh": max_rh,
+            "low_trigger": f"on below {lo}%" if low_on else "off",
+            "high_trigger": f"on above {hi}%" if high_on else "off",
             "dry_run": write_result["dry_run"],
             "controller_type": write_result["controller_type"],
             "sent": write_result["sent"],

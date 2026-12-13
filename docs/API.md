@@ -3200,12 +3200,18 @@ The controller speeds up when humidity exceeds `max_rh` and slows below `min_rh`
 |---|---|---|
 | `device_id` | `str` | Device code from `discover_devices` |
 | `port` | `int` | 1-based port number |
-| `min_rh` | `float` | Minimum threshold % RH, range 0–100. Sub-percent values rounded to nearest int |
-| `max_rh` | `float` | Maximum threshold % RH, range 0–100. Must exceed `min_rh` |
+| `min_rh` | `float` | Minimum threshold % RH, range 0–100. Sub-percent values rounded to nearest int. `0` = no low trigger |
+| `max_rh` | `float` | Maximum threshold % RH, range 0–100. Must exceed `min_rh`. `100` = no high trigger |
 | `dry_run` | `bool` | Default `True` — returns payload without writing |
 
 **Encoding:** `devLh = round(min_rh)`, `devHh = round(max_rh)` — raw % RH integers, no ×100 scaling.
-Also sets `activeLh=1`, `activeHh=1`, `atType=3`.
+Also sets `atType=3`. Each trigger flag follows its value: `activeLh` is `1` unless
+`min_rh` rounds to the 0 % rail, and `activeHh` is `1` unless `max_rh` rounds to the
+100 % rail. A side that is off writes only its flag; its stored threshold is kept.
+Both rails together are refused. Before this, both flags were always written `1`,
+so an exhaust always got a low trigger (which speeds it up on dry air) and a
+humidifier always got a high one. The response adds `low_trigger` and
+`high_trigger` (`"on below N%"`, `"on above N%"` or `"off"`).
 
 **Response:**
 ```json
