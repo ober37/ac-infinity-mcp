@@ -2307,6 +2307,45 @@ async def get_port_status(device_id: str, port: int) -> str:
         })
 
 
+# The device on a port can report a "secondary function" (the AC Infinity humidifier's
+# Warm Mist level) in the nested devSetting of getdevModeSettingList: secFucStatus 1,
+# secFucDevtype = the device model code, secFucParams = a JSON-array string of
+# {"secFucParamId", "secFucParamNum"}. Mapped live 2026-12-13 on an AI+ (devType 20):
+# device code 2051 is the humidifier, and changing Warm Mist 5 -> 4 in the app changed
+# param 3 from 5 to 4 (app range 0-10). Params 1 and 2 are unmapped. Read-only: the
+# Home Assistant settings endpoint (/api/dev/updateAdvSetting) returned 404 here.
+_SECFUC_HUMIDIFIER = 2051
+_SECFUC_WARM_MIST_PARAM = 3
+
+
+def _secondary_function(settings: dict) -> dict | None:
+    """Decode a port device's secondary-function block, or None when it has none."""
+    ds = settings.get("devSetting")
+    if not isinstance(ds, dict) or ds.get("secFucStatus") != 1:
+        return None
+    raw = ds.get("secFucParams")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    if not isinstance(raw, list):
+        return None
+    params: dict[int, int] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            return None
+        pid, num = item.get("secFucParamId"), item.get("secFucParamNum")
+        if type(pid) is not int or type(num) is not int:
+            return None
+        params[pid] = num
+    code = ds.get("secFucDevtype")
+    out: dict = {"device_code": code, "params": {str(k): v for k, v in sorted(params.items())}}
+    if code == _SECFUC_HUMIDIFIER and _SECFUC_WARM_MIST_PARAM in params:
+        out["warm_mist_level"] = params[_SECFUC_WARM_MIST_PARAM]
+    return out
+
+
 @mcp_server.tool()
 async def get_port_settings(device_id: str, port: int) -> str:
     """
@@ -2494,6 +2533,9 @@ async def get_port_settings(device_id: str, port: int) -> str:
                     resp["advisory"] = resp["advisory"] + " " + _adv_stale_note
                 else:
                     resp["advisory"] = _adv_stale_note
+            _sec = _secondary_function(settings)
+            if _sec is not None:
+                resp["secondary_function"] = _sec
             return json.dumps(resp, indent=2)
 
         vpd_target = None
@@ -2583,6 +2625,11 @@ async def get_port_settings(device_id: str, port: int) -> str:
             "schedule_window": schedule_window,
             "human_summary": human_summary,
         }
+        _sec = _secondary_function(settings)
+        if _sec is not None:
+            non_adv_resp["secondary_function"] = _sec
+            if "warm_mist_level" in _sec:
+                non_adv_resp["human_summary"] += f" Warm Mist level {_sec['warm_mist_level']}."
         if _cycle_on or _cycle_off:
             non_adv_resp["cycle_on_seconds"] = _cycle_on
             non_adv_resp["cycle_off_seconds"] = _cycle_off

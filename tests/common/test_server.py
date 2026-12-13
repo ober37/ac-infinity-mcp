@@ -11597,3 +11597,48 @@ async def test_unreadable_devtype_preview_still_works(mock_client):
     }
     data = json.loads(await apply_grow_stage_template("D89XA", 1, "veg", dry_run=True))
     assert "error" not in data
+
+
+# ============ secondary function (humidifier Warm Mist), read-only ============
+# Captured live 2026-12-13 on an AI+: Warm Mist 4 in the app.
+_HUMIDIFIER_DEV_SETTING = {
+    "secFucStatus": 1, "secFucDevtype": 2051, "secFucParamNums": 3,
+    "secFucParams": '[{"secFucParamId":1,"secFucParamNum":0},'
+                    '{"secFucParamId":2,"secFucParamNum":0},'
+                    '{"secFucParamId":3,"secFucParamNum":4}]',
+}
+
+
+async def test_get_port_settings_reports_warm_mist(mock_client):
+    settings = dict(MOCK_MODE_SETTINGS_BASIC, devSetting=dict(_HUMIDIFIER_DEV_SETTING))
+    mock_client.get_mode_settings.return_value = settings
+    data = json.loads(await get_port_settings("C58ZA", 4))
+    assert data["secondary_function"] == {
+        "device_code": 2051, "params": {"1": 0, "2": 0, "3": 4}, "warm_mist_level": 4,
+    }
+    assert data["human_summary"].endswith("Warm Mist level 4.")
+
+
+async def test_secondary_function_absent_for_a_plain_port(mock_client):
+    plain = {"secFucStatus": 0, "secFucDevtype": 0, "secFucParams": None}
+    mock_client.get_mode_settings.return_value = dict(MOCK_MODE_SETTINGS_BASIC, devSetting=plain)
+    data = json.loads(await get_port_settings("C58ZA", 2))
+    assert "secondary_function" not in data
+    assert "Warm Mist" not in data["human_summary"]
+
+
+async def test_unknown_device_code_reports_params_without_a_warm_mist_label(mock_client):
+    ds = dict(_HUMIDIFIER_DEV_SETTING, secFucDevtype=9999)
+    mock_client.get_mode_settings.return_value = dict(MOCK_MODE_SETTINGS_BASIC, devSetting=ds)
+    data = json.loads(await get_port_settings("C58ZA", 4))
+    assert data["secondary_function"] == {"device_code": 9999, "params": {"1": 0, "2": 0, "3": 4}}
+
+
+@pytest.mark.parametrize(
+    "raw", ["not json", '[{"secFucParamId":"3","secFucParamNum":4}]', "{}", "[5]"],
+)
+async def test_malformed_secondary_params_are_dropped(mock_client, raw):
+    ds = dict(_HUMIDIFIER_DEV_SETTING, secFucParams=raw)
+    mock_client.get_mode_settings.return_value = dict(MOCK_MODE_SETTINGS_BASIC, devSetting=ds)
+    data = json.loads(await get_port_settings("C58ZA", 4))
+    assert "secondary_function" not in data
