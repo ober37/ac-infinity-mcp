@@ -17,7 +17,7 @@ A complete walkthrough of every tool, with real conversation examples.
 9. [Advance Automations](#9-advance-automations)
 10. [Built-in Prompts](#10-built-in-prompts)
 11. [Troubleshooting](#11-troubleshooting)
-12. [Appendix: All 28 Tools at a Glance](#12-appendix-all-28-tools-at-a-glance)
+12. [Appendix: All 29 Tools at a Glance](#12-appendix-all-29-tools-at-a-glance)
 
 ---
 
@@ -722,7 +722,7 @@ See [Taking Back Manual Control](#taking-back-manual-control) in Section 9.
 
 ---
 
-## 12. Appendix: All 28 Tools at a Glance
+## 12. Appendix: All 29 Tools at a Glance
 
 | Tool | Category | Preview mode | What it does |
 |---|---|---|---|
@@ -737,6 +737,7 @@ See [Taking Back Manual Control](#taking-back-manual-control) in Section 9.
 | `get_port_status` | Port Status | N/A | Live operating state — mode, speed, automation name, timer countdown |
 | `get_port_settings` | Port Status | N/A | Full configured settings — mode, VPD target, thresholds, schedule |
 | `set_port_speed` | Write | Yes — on by default | Set a port to a specific speed (1–10) |
+| `set_port_min_speed` | Write | Yes — on by default | Set the speed (0–10) a port idles at between AUTO/VPD triggers |
 | `set_port_on` | Write | Yes — on by default | Turn a port fully on |
 | `set_port_off` | Write | Yes — on by default | Turn a port fully off |
 | `set_vpd_automation` | Automation | Yes — on by default | Enable VPD mode with a kPa target |

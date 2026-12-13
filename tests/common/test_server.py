@@ -71,6 +71,7 @@ from ac_infinity_mcp.server import (
     mcp_server,
     new_grower_setup,
     set_humidity_automation,
+    set_port_min_speed,
     set_port_mode,
     set_port_off,
     set_port_on,
@@ -2803,6 +2804,74 @@ async def test_set_port_speed_live(mock_client):
     assert data["sent"] is True
     assert data["dry_run"] is False
     assert "payload" not in data
+
+
+
+# ============ set_port_min_speed ============
+
+
+def _min_speed_result(dry_run, on_spead=10, off_spead=0, at_type=3):
+    return {
+        "payload": {"onSpead": on_spead, "offSpead": off_spead, "atType": at_type},
+        "dry_run": dry_run,
+        "controller_type": "new_framework",
+        "sent": not dry_run,
+        "prior_at_type": at_type,
+    }
+
+
+async def test_set_port_min_speed_dry_run_writes_only_offspead(mock_client):
+    mock_client.set_port_mode.return_value = _min_speed_result(True, off_spead=1)
+    data = json.loads(await set_port_min_speed("C58ZA", 2, 1))
+    assert data["dry_run"] is True and data["sent"] is False
+    assert data["min_speed"] == 1 and data["max_speed"] == 10
+    assert "payload" in data and "warning" not in data
+    mock_client.set_port_mode.assert_called_once()
+    args = mock_client.set_port_mode.call_args
+    assert args.args[2] == {"offSpead": 1}
+    assert args.args[3] is True
+    assert args.kwargs == {"require_variable_speed": True}
+
+
+async def test_set_port_min_speed_live_previews_then_sends(mock_client):
+    mock_client.set_port_mode.side_effect = [
+        _min_speed_result(True, off_spead=1), _min_speed_result(False, off_spead=1),
+    ]
+    data = json.loads(await set_port_min_speed("C58ZA", 2, 1, dry_run=False))
+    assert data["sent"] is True and data["dry_run"] is False
+    assert "payload" not in data
+    assert "read back" in data["note"]
+    calls = mock_client.set_port_mode.call_args_list
+    assert [c.args[3] for c in calls] == [True, False]
+    assert all(c.args[2] == {"offSpead": 1} for c in calls)
+
+
+async def test_set_port_min_speed_above_max_is_refused_before_sending(mock_client):
+    mock_client.set_port_mode.return_value = _min_speed_result(True, on_spead=3)
+    data = json.loads(await set_port_min_speed("C58ZA", 2, 4, dry_run=False))
+    assert "above the port's maximum speed 3" in data["error"]
+    mock_client.set_port_mode.assert_called_once()
+    assert mock_client.set_port_mode.call_args.args[3] is True
+
+
+@pytest.mark.parametrize("bad", [-1, 11])
+async def test_set_port_min_speed_out_of_range(mock_client, bad):
+    data = json.loads(await set_port_min_speed("C58ZA", 2, bad))
+    assert data["error"] == "min_speed must be 0–10"
+    mock_client.set_port_mode.assert_not_called()
+
+
+async def test_set_port_min_speed_zero_is_valid(mock_client):
+    mock_client.set_port_mode.return_value = _min_speed_result(True)
+    data = json.loads(await set_port_min_speed("C58ZA", 2, 0))
+    assert data["min_speed"] == 0 and "error" not in data
+
+
+@pytest.mark.parametrize("at_type,label", [(1, "OFF"), (2, "ON")])
+async def test_set_port_min_speed_warns_when_mode_ignores_it(mock_client, at_type, label):
+    mock_client.set_port_mode.return_value = _min_speed_result(True, at_type=at_type)
+    data = json.loads(await set_port_min_speed("C58ZA", 2, 1))
+    assert f"is in {label} mode" in data["warning"]
 
 
 async def test_set_port_speed_device_not_found(mock_client):
@@ -9667,6 +9736,11 @@ async def test_get_device_for_write_allows_when_isShare_zero(mock_client):
 # Every write tool: (label, callable(dry_run), client write method that must NOT be called).
 _WRITE_TOOL_CASES = [
     ("set_port_speed", lambda dr: set_port_speed("C58ZA", 1, 5, dry_run=dr), "set_port_mode"),
+    (
+        "set_port_min_speed",
+        lambda dr: set_port_min_speed("C58ZA", 1, 1, dry_run=dr),
+        "set_port_mode",
+    ),
     ("set_port_on", lambda dr: set_port_on("C58ZA", 1, dry_run=dr), "set_port_mode"),
     ("set_port_off", lambda dr: set_port_off("C58ZA", 1, dry_run=dr), "set_port_mode"),
     (

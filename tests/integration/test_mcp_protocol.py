@@ -34,6 +34,7 @@ EXPECTED_TOOLS = {
     "get_port_status",
     "get_port_settings",
     "set_port_speed",
+    "set_port_min_speed",
     "set_port_on",
     "set_port_off",
     "set_vpd_automation",
@@ -71,6 +72,7 @@ SCHEMA_CASES: list[tuple[str, list[str], list[str]]] = [
     ("get_port_status", ["device_id", "port"], []),
     ("get_port_settings", ["device_id", "port"], []),
     ("set_port_speed", ["device_id", "port", "speed"], ["dry_run"]),
+    ("set_port_min_speed", ["device_id", "port", "min_speed"], ["dry_run"]),
     ("set_port_on", ["device_id", "port"], ["dry_run"]),
     ("set_port_off", ["device_id", "port"], ["dry_run"]),
     ("set_vpd_automation", ["device_id", "port", "target_vpd"], ["dry_run"]),
@@ -177,13 +179,13 @@ def _get_tool_schema(name: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def test_all_28_tools_registered() -> None:
+def test_all_29_tools_registered() -> None:
     registered = {t.name for t in mcp_server._tool_manager.list_tools()}  # type: ignore[attr-defined]
     assert registered == EXPECTED_TOOLS
 
 
-def test_tool_count_is_exactly_28() -> None:
-    assert len(mcp_server._tool_manager.list_tools()) == 28  # type: ignore[attr-defined]
+def test_tool_count_is_exactly_29() -> None:
+    assert len(mcp_server._tool_manager.list_tools()) == 29  # type: ignore[attr-defined]
 
 
 def test_mcp_server_name_is_ac_infinity() -> None:
@@ -239,11 +241,11 @@ def test_get_historical_readings_defaults() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_protocol_list_tools_returns_all_28(mock_client: MagicMock) -> None:
+async def test_protocol_list_tools_returns_all_29(mock_client: MagicMock) -> None:
     async with create_connected_server_and_client_session(srv.mcp_server) as session:
         result = await session.list_tools()
         names = {t.name for t in result.tools}
-        assert len(result.tools) == 28
+        assert len(result.tools) == 29
         assert names == EXPECTED_TOOLS
 
 
@@ -526,7 +528,7 @@ async def test_main_no_api_calls_on_introspection() -> None:
         with patch.object(real_client, "_authenticate_inner") as mock_auth:
             async with create_connected_server_and_client_session(srv.mcp_server) as session:
                 result = await session.list_tools()
-            assert len(result.tools) == 28
+            assert len(result.tools) == 29
             mock_auth.assert_not_called()
     finally:
         srv._aci_client = None

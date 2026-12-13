@@ -2577,6 +2577,7 @@ async def get_port_settings(device_id: str, port: int) -> str:
             "port": port,
             "mode": mode_str,
             "speed_target": settings.get("onSpead", 0),
+            "min_speed": settings.get("offSpead", 0),
             "vpd_target_kpa": vpd_target,
             "temp_range": temp_range,
             "humidity_range_pct": humi_range,
@@ -2737,6 +2738,132 @@ async def set_port_speed(
             "error": "Unexpected error",
             "detail": "see server logs",
         })
+
+
+@mcp_server.tool()
+async def set_port_min_speed(
+    device_id: str,
+    port: int,
+    min_speed: int,
+    dry_run: bool = True,
+) -> str:
+    """Set the minimum speed a port runs at while its automation is not triggered.
+
+    In AUTO and VPD modes a port runs at its maximum speed (``speed_target``,
+    set with ``set_port_speed``) when a trigger fires, and at this minimum speed
+    otherwise. 0 means the port stops between triggers; 1 or more keeps it
+    running, e.g. a constant low exhaust for fresh air while the temperature and
+    humidity triggers stay in force. Writes the single ``offSpead`` field with
+    read-before-write and leaves the mode and every trigger unchanged. Defaults
+    to dry_run=True.
+
+    The controller can accept a field and silently discard it (Quirk 36), so read
+    the value back with ``get_port_settings`` (``min_speed``) about 2 minutes
+    after a live write.
+
+    Args:
+        device_id: Device code from discover_devices (e.g. "C58ZA").
+        port: 1-based port number.
+        min_speed: Minimum speed 0–10. Must not exceed the port's current
+            maximum speed (``speed_target``).
+        dry_run: If True (default), returns the payload that would be sent
+            without writing. Set to False to execute the change.
+
+    Returns:
+        JSON with action, device_id, port, min_speed, previous_min_speed,
+        max_speed, mode_at_type, dry_run, controller_type, sent, and payload
+        (when dry_run=True). On failure returns ``{"error": "..."}``.
+    """
+    device = None
+    try:
+        if port < 1:
+            return json.dumps({"error": "port must be a positive integer"})
+        if not 0 <= min_speed <= 10:
+            return json.dumps({"error": "min_speed must be 0–10"})
+
+        device, err = await _get_device(device_id, for_write=True)
+        if err:
+            return err
+        assert device is not None
+
+        # Dry run first, always: it reads the port's current settings so the
+        # min-versus-max check runs against live values before anything is sent.
+        preview = await asyncio.to_thread(
+            _client().set_port_mode, device, port, {"offSpead": min_speed}, True,
+            require_variable_speed=True,
+        )
+        current = preview["payload"]
+        max_speed = int(current.get("onSpead") or 0)
+        if min_speed > max_speed:
+            return json.dumps({
+                "error": (
+                    f"min_speed {min_speed} is above the port's maximum speed "
+                    f"{max_speed}. Raise the maximum with set_port_speed first."
+                ),
+            })
+
+        write_result = preview
+        if not dry_run:
+            write_result = await asyncio.to_thread(
+                _client().set_port_mode, device, port, {"offSpead": min_speed}, False,
+                require_variable_speed=True,
+            )
+
+        _port_name, port_label, port_data = _get_port_label(device, port)
+        prior_at_type = write_result.get("prior_at_type")
+        response: dict = {
+            "action": f"set {port_label} minimum speed to {min_speed}",
+            "device_id": device_id,
+            "port": port,
+            "min_speed": min_speed,
+            "max_speed": max_speed,
+            "mode_at_type": prior_at_type,
+            "dry_run": write_result["dry_run"],
+            "controller_type": write_result["controller_type"],
+            "sent": write_result["sent"],
+        }
+        if write_result["dry_run"]:
+            response["payload"] = write_result["payload"]
+        else:
+            response["note"] = (
+                "Sent. The controller can discard a field silently; read back "
+                "min_speed with get_port_settings in about 2 minutes."
+            )
+        if prior_at_type in (0, 1, 2):
+            response["warning"] = (
+                f"{port_label} is in {'ON' if prior_at_type == 2 else 'OFF'} mode, "
+                "where the minimum speed has no effect. It applies in AUTO and VPD."
+            )
+        if _is_port_empty(port_data, port, device):
+            response["advisory"] = _empty_port_advisory(port_label)
+        return json.dumps(response, indent=2)
+
+    except ACInfinityAuthError as e:
+        logger.warning(
+            "Auth error in set_port_min_speed (device=%s port=%s): %s", device_id, port, e,
+        )
+        return json.dumps({"error": _AUTH_ERROR_MSG, "detail": "see server logs"})
+    except ACInfinityAPIError as e:
+        logger.error(
+            "API error in set_port_min_speed (device=%s port=%s): %s", device_id, port, e,
+        )
+        return json.dumps({"error": "AC Infinity API error", "detail": "see server logs"})
+    except ACInfinityAdvanceConflictError as conflict_exc:
+        port_name = _get_port_name_from_device(device, port)
+        dev_id = device.get("devId") if device else None
+        return await _build_advance_conflict_response(
+            _client(), device_id, dev_id, port, port_name,
+            controller_type=_ctype(device, "set_port_min_speed"), device=device,
+            requested_speed=min_speed, conflict_code=conflict_exc.api_code,
+        )
+    except ACInfinityDeviceError as e:
+        logger.warning(
+            "Device error in set_port_min_speed (device=%s port=%s): %s", device_id, port, e,
+        )
+        return json.dumps({"error": str(e)})
+    except Exception as e:
+        logger.error("Unexpected error in set_port_min_speed: %s", e, exc_info=True)
+        return json.dumps({"error": "Unexpected error", "detail": "see server logs"})
 
 
 @mcp_server.tool()
