@@ -11597,3 +11597,51 @@ async def test_unreadable_devtype_preview_still_works(mock_client):
     }
     data = json.loads(await apply_grow_stage_template("D89XA", 1, "veg", dry_run=True))
     assert "error" not in data
+
+
+# ============ #323: loadState as the controller's "active" flag ============
+# Logged live 2026-12-13: an AUTO exhaust trickling at its minimum idle speed read
+# speak 1 / loadState 0; the same port type read 1 / 1 while a trigger was active.
+
+def _status_device(**port):
+    base = {"port": 1, "portName": "Exhaust", "speak": 1, "portResistance": 5100,
+            "curMode": 3, "remainTime": 0}
+    base.update(port)
+    return [{**MOCK_DEVICE_LEGACY,
+             "deviceInfo": {**MOCK_DEVICE_LEGACY["deviceInfo"], "ports": [base]}}]
+
+
+async def test_port_status_idle_at_minimum_speed(mock_client):
+    mock_client.get_devices.return_value = _status_device(loadState=0)
+    data = json.loads(await get_port_status("C58ZA", 1))
+    assert data["active"] is False
+    assert "idling at its minimum speed (1); no trigger is active" in data["human_summary"]
+
+
+async def test_port_status_trigger_active(mock_client):
+    mock_client.get_devices.return_value = _status_device(loadState=1, speak=7)
+    data = json.loads(await get_port_status("C58ZA", 1))
+    assert data["active"] is True
+    assert data["human_summary"].endswith("A trigger is active.")
+
+
+async def test_port_status_active_flag_in_on_mode_has_no_trigger_wording(mock_client):
+    mock_client.get_devices.return_value = _status_device(loadState=1, speak=5, curMode=2)
+    data = json.loads(await get_port_status("C58ZA", 1))
+    assert data["active"] is True
+    assert "trigger" not in data["human_summary"]
+
+
+@pytest.mark.parametrize("load", [None, 2, "1", True])
+async def test_port_status_unusable_load_state_is_omitted(mock_client, load):
+    port = {} if load is None else {"loadState": load}
+    mock_client.get_devices.return_value = _status_device(**port)
+    data = json.loads(await get_port_status("C58ZA", 1))
+    assert "active" not in data
+
+
+async def test_port_status_empty_port_has_no_active_flag(mock_client):
+    mock_client.get_devices.return_value = _status_device(
+        loadState=0, speak=0, portResistance=65535, curMode=2)
+    data = json.loads(await get_port_status("C58ZA", 1))
+    assert "active" not in data
